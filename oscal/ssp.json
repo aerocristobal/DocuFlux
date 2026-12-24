@@ -3,8 +3,8 @@
     "uuid": "a3fcfb94-c677-4bd2-a712-b9e7e2da619d",
     "metadata": {
       "title": "DocuFlux System Security Plan",
-      "last-modified": "2026-10-22T03:18:36Z",
-      "version": "1.0.0",
+      "last-modified": "2026-12-24T22:15:15Z",
+      "version": "1.0.1",
       "oscal-version": "1.1.2",
       "roles": [
         {
@@ -80,7 +80,7 @@
         "state": "operational"
       },
       "authorization-boundary": {
-        "description": "The DocuFlux system boundary encompasses the containerized services web, worker (with the light-lane worker), beat, redis, mcp-server and surya-vlm (the shared Surya VLM inference server), plus, on Docker Compose, the surya-controller and docker-socket-proxy services that manage the on-demand lifecycle of surya-vlm. All run within a single Docker Compose project or Kubernetes namespace (docuflux); the controller and proxy are Compose-only. External traffic enters through a Cloudflare Tunnel providing HTTPS termination. The boundary includes all persistent storage volumes, the Redis data store, the internal container network and the internal-only control network that connects surya-controller to docker-socket-proxy. The host Docker daemon and its socket are outside the boundary but are reachable through the proxy."
+        "description": "The DocuFlux system boundary encompasses the containerized services web, worker (with the light-lane worker), beat, redis, mcp-server and surya-vlm (the shared Surya VLM inference server), plus, on Docker Compose, the surya-controller and docker-socket-proxy services that manage the on-demand lifecycle of surya-vlm. All run within a single Docker Compose project or Kubernetes namespace (docuflux); the controller and proxy are Compose-only. The web service listens for plain HTTP on port 5000; TLS termination for external traffic is not part of the system as shipped and must be provided by the operator (reverse proxy or operator-run tunnel). The boundary includes all persistent storage volumes, the Redis data store, the internal container network and the internal-only control network that connects surya-controller to docker-socket-proxy. The host Docker daemon and its socket are outside the boundary but are reachable through the proxy."
       }
     },
     "system-implementation": {
@@ -259,9 +259,9 @@
             {
               "component-uuid": "84a42ae4-18ae-49d9-a781-2f74aafb3379",
               "uuid": "de388549-d822-44f3-8250-d66b9c231195",
-              "description": "All external traffic to the web service is encrypted via Cloudflare Tunnel providing HTTPS termination (deploy/cloudflare/). The SESSION_COOKIE_SECURE configuration flag ensures session cookies are only transmitted over HTTPS connections. Internal container communication occurs over the Docker bridge network within the same compose project, isolated from external networks.",
+              "description": "Partially implemented. The shipped deployment serves plain HTTP on port 5000 and does not terminate TLS for external traffic; the operator must place the web service behind an HTTPS reverse proxy or tunnel (deploy/cloudflare/setup.sh can create a Cloudflare Tunnel, but no Compose service runs it). The SESSION_COOKIE_SECURE flag restricts session cookies to HTTPS; it defaults to false and must be enabled by the operator once HTTPS is in place. Internal container communication occurs over the Docker bridge network within the same compose project; Redis in-transit TLS is described separately for the redis component.",
               "implementation-status": {
-                "state": "implemented"
+                "state": "partial"
               }
             },
             {
