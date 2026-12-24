@@ -110,7 +110,7 @@ PENDING → PROCESSING → SUCCESS
 | Endpoint | Method | Rate Limited | Purpose | Expected Response |
 |----------|--------|-------------|---------|-------------------|
 | `/api/jobs` | GET | **Exempt** | Poll job list | `[{id, filename, from, to, created_at, status, progress, result, download_url, is_zip, file_count, slm, stage, page_count, started_at}]` |
-| `/api/captures` | GET | **Exempt** | Poll capture list | `[{id, filename, from, to, created_at, status, progress, result, download_url, is_zip}]` |
+| `/api/captures` | GET | **Exempt** | Poll capture list | `[{id, filename, from, to, created_at, status, progress, result, download_url, is_zip, file_count}]` |
 
 **Critical contract**: These endpoints MUST be rate-limit-exempt. The UI polls every 30 seconds. If rate-limited, the job list goes stale and users see stuck/missing jobs.
 

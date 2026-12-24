@@ -3,8 +3,8 @@
     "uuid": "a4e18d80-386c-4016-b319-c1abfb78c361",
     "metadata": {
       "title": "DocuFlux Component Definition",
-      "last-modified": "2026-10-22T03:18:36Z",
-      "version": "1.0.0",
+      "last-modified": "2026-12-24T22:15:15Z",
+      "version": "1.0.1",
       "oscal-version": "1.1.2",
       "roles": [
         {
@@ -25,7 +25,7 @@
         "uuid": "7c1e21d4-0192-44a5-8011-0f926996177f",
         "type": "software",
         "title": "DocuFlux Web Service",
-        "description": "Flask-based web application providing the REST API, Material Design UI, and WebSocket real-time updates for document conversion. Runs behind Cloudflare Tunnel for HTTPS termination.",
+        "description": "Flask-based web application providing the REST API, Material Design UI, and WebSocket real-time updates for document conversion. Serves plain HTTP on port 5000; HTTPS termination is provided by the operator.",
         "purpose": "Serves the HTTP API and web UI for document conversion requests",
         "responsible-roles": [
           {
@@ -38,8 +38,8 @@
         "protocols": [
           {
             "uuid": "76352140-2166-4fe0-be9e-c67af6737bbd",
-            "name": "https",
-            "title": "HTTPS via Cloudflare Tunnel",
+            "name": "http",
+            "title": "HTTP (TLS terminated by an operator-provided proxy or tunnel)",
             "port-ranges": [
               {
                 "start": 5000,
@@ -73,7 +73,7 @@
               {
                 "uuid": "11bb255a-af63-4f09-85c5-a352667fbb27",
                 "control-id": "sc-8",
-                "description": "Transmission confidentiality is provided via Cloudflare Tunnel HTTPS termination for all external traffic (deploy/cloudflare/). The SESSION_COOKIE_SECURE flag enforces secure-only session cookies. Internal container-to-container communication occurs over Docker bridge networking within the same compose project or Kubernetes namespace, isolated by network policies."
+                "description": "Transmission confidentiality for external traffic is not provided by this component as shipped: it serves plain HTTP on port 5000 and relies on an operator-provided HTTPS reverse proxy or tunnel. The SESSION_COOKIE_SECURE flag (default false) enforces secure-only session cookies when enabled. Internal container-to-container communication occurs over Docker bridge networking within the same compose project or Kubernetes namespace, isolated by network policies."
               },
               {
                 "uuid": "920b36c7-5acc-4f4c-beac-b8ea0a9632f4",

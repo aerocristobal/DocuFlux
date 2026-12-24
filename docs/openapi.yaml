@@ -250,6 +250,38 @@ paths:
                       $ref: '#/components/schemas/SlmMetadata'
                       nullable: true
 
+  /api/captures:
+    get:
+      summary: List the caller's recent capture jobs (Web UI)
+      description: >
+        Scoped to the caller's Flask session and/or X-Client-ID header.
+        CAPTURE_LIST_SCOPE=global returns the global list instead.
+      security: []
+      tags: [Web UI]
+      parameters:
+        - {in: header, name: X-Client-ID, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: Capture jobs, at most 50
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: {$ref: '#/components/schemas/JobId'}
+                    filename: {type: string, nullable: true}
+                    from: {type: string}
+                    to: {type: string, nullable: true}
+                    created_at: {type: number, description: Unix timestamp}
+                    status: {$ref: '#/components/schemas/JobStatus'}
+                    progress: {type: string}
+                    result: {type: string, nullable: true}
+                    download_url: {type: string, nullable: true}
+                    is_zip: {type: boolean}
+                    file_count: {type: integer}
+
   /api/cancel/{job_id}:
     post:
       summary: Cancel a running job
@@ -393,6 +425,30 @@ paths:
   # ─────────────────────────────────────────────────────────
   # REST API v1 (API key required)
   # ─────────────────────────────────────────────────────────
+
+  /api/health:
+    get:
+      summary: Detailed component health
+      security: []
+      tags: [Health]
+      responses:
+        '200':
+          description: Healthy or degraded
+          content:
+            application/json:
+              schema: &healthReport
+                type: object
+                properties:
+                  status: {type: string, enum: [healthy, degraded, unhealthy]}
+                  timestamp: {type: number}
+                  components:
+                    type: object
+                    description: redis, disk, gpu and celery_workers status
+        '503':
+          description: Unhealthy (Redis unreachable)
+          content:
+            application/json:
+              schema: *healthReport
 
   /api/v1/convert:
     post:
@@ -623,7 +679,7 @@ paths:
                     example: dk_abc123...
                   created_at: {type: string}
                   label: {type: string}
-        '401': {description: Missing admin authentication, or Authorization header not in 'Bearer <secret>' form}
+        '401': {description: 'Missing admin authentication, or Authorization header not in ''Bearer <secret>'' form'}
         '403': {description: Invalid admin secret}
         '429': {description: Rate limit exceeded (10/hour)}
         '503': {description: Admin API disabled (ADMIN_API_SECRET not configured)}
@@ -650,7 +706,7 @@ paths:
                 type: object
                 properties:
                   revoked: {type: boolean, example: true}
-        '401': {description: Missing admin authentication, or Authorization header not in 'Bearer <secret>' form}
+        '401': {description: 'Missing admin authentication, or Authorization header not in ''Bearer <secret>'' form'}
         '403': {description: Invalid admin secret}
         '404': {description: Key not found}
 
@@ -904,7 +960,7 @@ paths:
                   count: {type: integer}
                   total: {type: integer}
                   entries: {type: array, items: {type: object, additionalProperties: true}}
-        '401': {description: Missing admin authentication, or Authorization header not in 'Bearer <secret>' form}
+        '401': {description: 'Missing admin authentication, or Authorization header not in ''Bearer <secret>'' form'}
         '403': {description: Invalid admin secret}
         '503': {description: Admin API disabled}
 
@@ -925,7 +981,7 @@ paths:
               schema:
                 type: array
                 items: {type: object, additionalProperties: true}
-        '401': {description: Missing admin authentication, or Authorization header not in 'Bearer <secret>' form}
+        '401': {description: 'Missing admin authentication, or Authorization header not in ''Bearer <secret>'' form'}
         '403': {description: Invalid admin secret}
         '503': {description: Admin API disabled}
 
@@ -1016,7 +1072,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OcrSettings'
-        '400': {description: Body not a JSON object, invalid mode, or idle_timeout_min not an integer >= 1}
+        '400': {description: 'Body not a JSON object, invalid mode, or idle_timeout_min not an integer >= 1'}
         '401': {description: Missing or malformed Authorization header}
         '403': {description: Invalid admin secret}
         '429': {description: Rate limit exceeded}
