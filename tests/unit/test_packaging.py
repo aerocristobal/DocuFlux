@@ -15,6 +15,7 @@ Run standalone (no coverage plugin, no app imports):
     pytest tests/unit/test_packaging.py -q -o addopts=""
 """
 import ast
+import json
 import pathlib
 import re
 import sys
@@ -399,3 +400,17 @@ def test_surya_inference_url_ends_with_v1():
         "SURYA_INFERENCE_URL must point at the OpenAI API root (…:8000/v1); without "
         f"the /v1 suffix Marker silently emits empty output: {offenders}"
     )
+
+
+def test_mcp_playwright_image_matches_library():
+    """The Playwright image ships browsers for exactly one library version.
+
+    Dependabot bumps only the image tag, and a mismatched library cannot find the
+    browsers, so chromium fails to launch at container start (#162, #173).
+    """
+    dockerfile = (REPO_ROOT / 'mcp_server' / 'Dockerfile').read_text()
+    package = json.loads((REPO_ROOT / 'mcp_server' / 'package.json').read_text())
+    image = re.search(r'^FROM mcr\.microsoft\.com/playwright:v([\d.]+)-', dockerfile, re.M)
+
+    assert image, 'mcp_server/Dockerfile no longer uses a versioned Playwright image'
+    assert package['dependencies']['playwright'] == image.group(1)
