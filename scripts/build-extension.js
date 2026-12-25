@@ -46,6 +46,8 @@ function copySharedFiles(destDir) {
     }
   }
 
+  fs.cpSync(path.join(SRC, 'icons'), path.join(destDir, 'icons'), { recursive: true });
+
   for (const [from, to] of Object.entries(VENDOR_FILES)) {
     const source = path.join(SRC, 'node_modules', from);
     if (!fs.existsSync(source)) {

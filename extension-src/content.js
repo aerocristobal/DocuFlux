@@ -3,8 +3,8 @@
  *
  * Extracts page content and images from the DOM.
  * Supports Kindle Cloud Reader and generic article/main content.
- * Provides MutationObserver-based auto-capture mode (DOM readers) and
- * screenshot-comparison polling mode (canvas readers like Kindle Cloud Reader).
+ * For auto-capture it describes the page, turns to the next one, and lets the user point
+ * out the Next button; auto-capture.js decides when to do each.
  */
 
 (function () {
@@ -35,31 +35,7 @@
   ];
 
   const MIN_IMAGE_SIZE = 50;            // px — minimum image dimension to include
-  const AUTO_CAPTURE_DEBOUNCE = 1200;   // ms — DOM mutation debounce
-  const PAGE_TURN_POLL_MS = 3000;       // ms — screenshot poll interval (canvas mode)
-  const PAGE_TURN_TIMEOUT_MS = 8000;    // ms — give up waiting for page turn
-  const KINDLE_PAGE_TURN_TIMEOUT_MS = 30000; // ms — Kindle needs longer for buffer reloads
-  const MAX_AUTO_RETRIES = 3;           // max submit retries before stopping auto-capture
-  const KINDLE_MAX_TURN_RETRIES = 10;   // Kindle buffer reloads recur every ~70-100 pages
-
-  // ─── State ───────────────────────────────────────────────────────────────────
-
-  let lastCapturedContent = '';
-  let autoModeActive = false;
-  let autoModeObserver = null;
-  let debounceTimer = null;
-  let pageTurnTimer = null;
-  let screenshotPollInterval = null;
-  let autoModeConfig = {};
-  let autoRetryCount = 0;
-  let turnTimeoutRetries = 0;
-  let lastScreenshotHash = null;
-  let submitting = false;               // one page at a time: a second submit would also advance twice
-
-  /** Returns false when the extension context has been invalidated (e.g. extension reload). */
-  function isContextValid() {
-    return typeof chrome !== 'undefined' && !!chrome.runtime?.id;
-  }
+  const MIN_PAGE_TEXT = 50;             // characters — below this a page is captured as a screenshot
 
   // ─── Content Extraction ──────────────────────────────────────────────────────
 
@@ -261,7 +237,7 @@
 
     // If content is too short (canvas-rendered pages like Kindle Cloud Reader),
     // signal the background to take a tab screenshot for OCR.
-    const needsScreenshot = text.trim().length < 50;
+    const needsScreenshot = text.trim().length < MIN_PAGE_TEXT;
 
     const pageData = {
       url: location.href,
@@ -276,323 +252,152 @@
     return pageData;
   }
 
-  // ─── Page Advancement ────────────────────────────────────────────────────────
+  // ─── Describing the page (for auto-capture) ──────────────────────────────────
 
-  /**
-   * Attempt to advance to the next page using the configured method.
-   * Returns the method used ('click' | 'key' | 'area' | 'passive' | null).
-   */
-  function advancePage(config) {
-    const method = config.nextMethod || 'selector';
-
-    // Passive: user navigates manually, no automation
-    if (method === 'passive') {
-      return 'passive';
-    }
-
-    // CSS selector click
-    if (method === 'selector' && config.nextButtonSelector) {
-      const btn = document.querySelector(config.nextButtonSelector);
-      if (btn) {
-        btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        return 'click';
-      }
-    }
-
-    // Keyboard: ArrowRight (default for Kindle)
-    if (method === 'key-right') {
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'ArrowRight', keyCode: 39, which: 39,
-        bubbles: true, cancelable: true
-      }));
-      return 'key';
-    }
-
-    // Keyboard: Space
-    if (method === 'key-space') {
-      document.dispatchEvent(new KeyboardEvent('keydown', {
-        key: ' ', keyCode: 32, which: 32,
-        bubbles: true, cancelable: true
-      }));
-      return 'key';
-    }
-
-    // Area click: right 75% of viewport
-    if (method === 'area-click') {
-      const el = document.elementFromPoint(window.innerWidth * 0.75, window.innerHeight / 2);
-      if (el) {
-        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        return 'area';
-      }
-    }
-
-    return null;
-  }
-
-  // ─── Screenshot Helpers ───────────────────────────────────────────────────────
-
-  function requestScreenshot() {
-    return new Promise((resolve, reject) => {
-      chrome.runtime.sendMessage({ type: 'REQUEST_SCREENSHOT' }, response => {
-        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-        if (response?.error) return reject(new Error(response.error));
-        resolve(response?.dataUrl || null);
-      });
-    });
-  }
-
-  /** Simple hash of a data URL string for change detection. */
-  function hashString(str) {
-    let h = 0;
+  /** A short stand-in for a long string, good only for telling whether it changed. */
+  function digest(str) {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
     for (let i = 0; i < str.length; i++) {
-      h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+      const c = str.charCodeAt(i);
+      a = Math.imul(a ^ c, 2654435761);
+      b = Math.imul(b ^ c, 1597334677);
     }
-    return h;
+    return `${str.length}:${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
   }
 
-  // ─── Auto-capture Mode ────────────────────────────────────────────────────────
-
-  async function startAutoCapture(config) {
-    autoModeConfig = config;
-    autoModeActive = true;
-    autoRetryCount = 0;
-    turnTimeoutRetries = 0;
-
-    // Auto-detect Percipio and force passive mode (page events don't reach the cross-origin reader)
-    if (isPercipioReader() && !config.nextMethod) {
-      autoModeConfig.nextMethod = 'passive';
-    }
-
-    // Auto-detect Kindle Cloud Reader and force key-right advance
-    if (isKindleReader() && (!config.nextMethod || config.nextMethod === 'selector')) {
-      autoModeConfig.nextMethod = 'key-right';
-    }
-
-    // Detect canvas pages by capturing first page
-    const firstPageData = await captureCurrentPage();
-    lastCapturedContent = pageIdentity(firstPageData);
-    // Percipio: never use screenshot mode — text extraction works via executeScript
-    // even if the first attempt returns empty (timing). Always use DOM observer.
-    const isCanvasPage = isPercipioReader() ? false : firstPageData.needs_screenshot;
-
-    // Submit first page
-    chrome.runtime.sendMessage({ type: 'SUBMIT_PAGE', pageData: firstPageData }, response => {
-      if (!autoModeActive) return;
-      if (!isContextValid()) { stopAutoCapture(); return; }
-      if (response?.error) {
-        console.warn('[DocuFlux] Failed to submit first page:', response.error);
-        stopAutoCapture();
-        chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: 'submit_failed' });
-        return;
-      }
-
-      const pageCount = response?.page_count || 1;
-      const maxPages = config.maxPages || 100;
-      if (pageCount >= maxPages) {
-        stopAutoCapture();
-        chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_DONE', pageCount });
-        return;
-      }
-
-      if (isCanvasPage) {
-        // Canvas mode: use screenshot polling
-        requestScreenshot().then(dataUrl => {
-          lastScreenshotHash = dataUrl ? hashString(dataUrl) : null;
-          advancePage(config);
-          startScreenshotPoll(pageCount, maxPages);
-        }).catch(() => {
-          // No screenshot capability — fall through to DOM mode
-          startDomObserver();
-          advancePage(config);
-          armPageTurnTimeout();
-        });
-      } else {
-        // DOM mode: use MutationObserver
-        startDomObserver();
-        advancePage(config);
-        armPageTurnTimeout();
-      }
-    });
-
-    console.log('[DocuFlux] Auto-capture started');
-  }
-
-  function startDomObserver() {
+  /** text is null when the page has nothing readable, so has to be looked at instead. */
+  function describePage() {
     const { element } = findContentElement();
-    // Kindle/Percipio: observe document.body. Kindle replaces content elements
-    // on buffer refresh; Percipio swaps srcdoc iframes at the body level.
-    const target = (isKindleReader() || isPercipioReader()) ? document.body : element;
-    autoModeObserver = new MutationObserver(() => {
-      if (!isContextValid()) { stopAutoCapture(); return; }
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(handleMutation, AUTO_CAPTURE_DEBOUNCE);
-    });
-    autoModeObserver.observe(target, { childList: true, subtree: true });
+    const text = element.innerText.trim();
+    const pictures = [...element.querySelectorAll('img')].map(img => img.currentSrc || img.src);
+    return {
+      url: location.href,
+      title: document.title,
+      text: text.length >= MIN_PAGE_TEXT ? digest([text, ...pictures].join('\n')) : null,
+    };
   }
 
-  function startScreenshotPoll(currentPageCount, maxPages) {
-    if (!autoModeActive) return;
-    clearInterval(screenshotPollInterval);
-    screenshotPollInterval = setInterval(async () => {
-      if (!autoModeActive || !isContextValid()) { clearInterval(screenshotPollInterval); stopAutoCapture(); return; }
-      if (submitting) return;
+  // ─── Turning pages ───────────────────────────────────────────────────────────
 
-      let dataUrl;
-      try {
-        dataUrl = await requestScreenshot();
-      } catch (e) {
-        console.warn('[DocuFlux] Screenshot failed during poll:', e.message);
-        return;
-      }
-      if (!dataUrl) return;
+  const NEXT_LABEL = /^(next|continue|older)( (page|chapter|section|lesson|topic|article|post|part|step|unit)s?)?\s*[›»→>]*$|^[›»→]$/i;
+  const NEXT_PREFIX = /^next\b/i;
+  const PAGER = 'nav, [role="navigation"], [class*="pag" i], [class*="next" i], [rel~="next"]';
+  const SLIDESHOW = '[class*="carousel" i], [class*="slide" i], [class*="swiper" i], [aria-roledescription]';
 
-      const newHash = hashString(dataUrl);
-      if (newHash === lastScreenshotHash) return; // Page hasn't changed yet
+  const isVisible = el => (el.checkVisibility ? el.checkVisibility({ visibilityProperty: true }) : true);
+  const isDisabled = el => el.disabled || el.getAttribute('aria-disabled') === 'true'
+    || /(^|[\s_-])disabled($|\s)/i.test(el.className);
+  const labels = el => [el.getAttribute('aria-label'), el.title, el.innerText]
+    .map(s => (s || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
 
-      // Page changed — clear turn timeout, capture the new page
-      clearTimeout(pageTurnTimer);
-      lastScreenshotHash = newHash;
+  /** Another page of this site, as opposed to elsewhere, or a place on this page. */
+  function isPageLink(el) {
+    if (typeof el.href !== 'string' || !/^https?:$/.test(new URL(el.href).protocol)) return false;
+    const url = new URL(el.href);
+    return url.origin === location.origin && url.href.split('#')[0] !== location.href.split('#')[0];
+  }
 
-      const pageData = {
-        url: location.href,
-        title: document.title,
-        text: '',
-        images: [{ filename: 'screenshot.jpg', b64: dataUrl, alt: '', is_screenshot: true }],
-        extraction_method: 'screenshot',
-      };
+  /** The way to the next page: what the page declares first, then what is labelled Next. */
+  function findNext() {
+    const declared = [...document.querySelectorAll('link[rel~="next"], a[rel~="next"]')].find(isPageLink);
+    if (declared) return declared;
+    const controls = [...document.querySelectorAll('a, button, [role="button"]')]
+      .filter(el => isVisible(el) && !el.closest(SLIDESHOW));
+    // A link elsewhere is never the next page, whatever it says.
+    const usable = controls.filter(el => !/^https?:/.test(el.href || '')
+      || new URL(el.href).origin === location.origin);
+    return usable.find(el => labels(el).some(s => NEXT_LABEL.test(s)))
+      || usable.find(el => el.closest(PAGER) && labels(el).some(s => NEXT_PREFIX.test(s) && s.length < 150))
+      || null;
+  }
 
-      submitting = true;
-      chrome.runtime.sendMessage({ type: 'SUBMIT_PAGE', pageData }, response => {
-        submitting = false;
-        if (!autoModeActive) return;
-        if (response?.error) {
-          lastScreenshotHash = null;   // not saved, so the next poll must try it again
-          autoRetryCount++;
-          if (autoRetryCount >= MAX_AUTO_RETRIES) {
-            stopAutoCapture();
-            chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: 'max_retries' });
-          }
-          return;
-        }
-        autoRetryCount = 0;
-        const newCount = response?.page_count || currentPageCount + 1;
-        currentPageCount = newCount;
+  function pressKey(key, keyCode) {
+    const target = document.activeElement || document.body;
+    for (const type of ['keydown', 'keyup']) {
+      target.dispatchEvent(new KeyboardEvent(type, {
+        key, code: key === ' ' ? 'Space' : key, keyCode, which: keyCode, bubbles: true, cancelable: true,
+      }));
+    }
+  }
 
-        if (newCount >= maxPages) {
-          stopAutoCapture();
-          chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_DONE', pageCount: newCount });
-          return;
-        }
+  /** See turnPage() in auto-capture.js for what the outcomes mean. */
+  function turnPage({ method, selector }) {
+    if (method === 'key-right') { pressKey('ArrowRight', 39); return { outcome: 'turned' }; }
+    if (method === 'key-space') { pressKey(' ', 32); return { outcome: 'turned' }; }
 
-        advancePage(autoModeConfig);
-        armPageTurnTimeout();
+    let el = null;
+    if (method === 'next-link') el = findNext();
+    if (method === 'selector' && selector) el = document.querySelector(selector);
+    if (method === 'area-click') el = document.elementFromPoint(innerWidth * 0.75, innerHeight / 2);
+    if (!el) return { outcome: 'none' };
+    if (isDisabled(el)) return { outcome: 'end' };
+    if (method === 'next-link' && isPageLink(el)) return { outcome: 'link', url: el.href };
+    setTimeout(() => el.click());    // after replying: the click may unload this page
+    return { outcome: 'turned' };
+  }
+
+  // ─── Choosing the Next button by hand ────────────────────────────────────────
+
+  /** A selector for el that should also find its counterpart on the following pages. */
+  function selectorFor(el) {
+    const tag = el.tagName.toLowerCase();
+    const unique = s => document.querySelectorAll(s).length === 1;
+    const candidates = [];
+    if (el.id && !/\d{2,}/.test(el.id)) candidates.push(`#${CSS.escape(el.id)}`);
+    for (const name of ['data-testid', 'aria-label', 'rel', 'title', 'name']) {
+      const value = el.getAttribute(name);
+      if (value) candidates.push(`${tag}[${name}="${CSS.escape(value)}"]`);
+    }
+    for (const c of el.classList) candidates.push(`${tag}.${CSS.escape(c)}`);
+    const found = candidates.find(unique);
+    if (found) return found;
+
+    const path = [];
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      const same = [...node.parentElement.children].filter(n => n.tagName === node.tagName);
+      path.unshift(`${node.tagName.toLowerCase()}:nth-of-type(${same.indexOf(node) + 1})`);
+    }
+    return `body > ${path.join(' > ')}`;
+  }
+
+  let endPicking = null;
+
+  function pickNextButton() {
+    endPicking?.();
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:3px solid #2547d0;'
+      + 'border-radius:4px;background:rgba(37,71,208,.15);display:none';
+    const hint = document.createElement('div');
+    hint.setAttribute('role', 'status');
+    hint.textContent = 'Click the button that turns to the next page. Press Esc to cancel.';
+    hint.style.cssText = 'position:fixed;z-index:2147483647;top:12px;left:50%;transform:translateX(-50%);'
+      + 'pointer-events:none;padding:10px 16px;border-radius:6px;background:#16213e;color:#fff;font:14px system-ui';
+    document.documentElement.append(box, hint);
+
+    const target = e => e.target.closest?.('a, button, [role="button"], input') || e.target;
+    const move = e => {
+      const r = target(e).getBoundingClientRect();
+      Object.assign(box.style, {
+        display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`,
       });
-    }, PAGE_TURN_POLL_MS);
-
-    armPageTurnTimeout();
-  }
-
-  function armPageTurnTimeout() {
-    if (autoModeConfig?.nextMethod === 'passive') return;
-    clearTimeout(pageTurnTimer);
-    const timeout = isKindleReader() ? KINDLE_PAGE_TURN_TIMEOUT_MS : PAGE_TURN_TIMEOUT_MS;
-    pageTurnTimer = setTimeout(async () => {
-      if (!autoModeActive || !isContextValid()) { stopAutoCapture(); return; }
-      // Before giving up, check if content changed (observer may have missed it during buffer reload)
-      if (isKindleReader()) {
-        const { element } = findContentElement();
-        const text = elementToMarkdown(element);
-        if (pageIdentity({ text }) !== lastCapturedContent && text.trim().length > 50) {
-          // Content changed but observer missed it — process it
-          handleMutation();
-          return;
-        }
-        // Try advancing once more in case the page stalled (limit retries)
-        turnTimeoutRetries++;
-        if (turnTimeoutRetries > KINDLE_MAX_TURN_RETRIES) {
-          stopAutoCapture();
-          chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: 'page_turn_timeout' });
-          return;
-        }
-        advancePage(autoModeConfig);
-        armPageTurnTimeout();
-        return;
-      }
-      stopAutoCapture();
-      chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: 'page_turn_timeout' });
-    }, timeout);
-  }
-
-  async function handleMutation() {
-    if (!autoModeActive) return;
-    if (!isContextValid()) { stopAutoCapture(); return; }
-
-    const pageData = await captureCurrentPage();
-    if (!autoModeActive) return;   // stopped while reading the page
-    if (submitting) {
-      // Look again afterwards: this may be a page turned while the last one was being saved.
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(handleMutation, AUTO_CAPTURE_DEBOUNCE);
-      return;
-    }
-    if (pageIdentity(pageData) === lastCapturedContent) return; // No real change
-
-    clearTimeout(pageTurnTimer);
-    submitAutoPage(pageData);
-  }
-
-  /** What makes a page a different page. Image filenames change on every capture. */
-  function pageIdentity(pageData) {
-    return pageData.text.replace(/img_\d+_/g, '');
-  }
-
-  function submitAutoPage(pageData) {
-    submitting = true;
-    chrome.runtime.sendMessage({ type: 'SUBMIT_PAGE', pageData }, response => {
-      submitting = false;
-      if (!autoModeActive) return;
-      if (!isContextValid()) { stopAutoCapture(); return; }
-
-      if (response?.error) {
-        autoRetryCount++;
-        console.warn('[DocuFlux] Failed to submit page (attempt', autoRetryCount, '):', response.error);
-        if (autoRetryCount < MAX_AUTO_RETRIES) {
-          debounceTimer = setTimeout(handleMutation, 1500);
-        } else {
-          stopAutoCapture();
-          chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: 'max_retries' });
-        }
-        return;
-      }
-
-      autoRetryCount = 0;
-      turnTimeoutRetries = 0;
-      lastCapturedContent = pageIdentity(pageData);
-      const pageCount = response?.page_count || 0;
-      const maxPages = autoModeConfig.maxPages || 100;
-
-      if (pageCount >= maxPages) {
-        stopAutoCapture();
-        chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_DONE', pageCount });
-        return;
-      }
-
-      advancePage(autoModeConfig);
-      armPageTurnTimeout();
-    });
-  }
-
-  function stopAutoCapture() {
-    autoModeActive = false;
-    if (autoModeObserver) {
-      autoModeObserver.disconnect();
-      autoModeObserver = null;
-    }
-    clearTimeout(debounceTimer);
-    clearTimeout(pageTurnTimer);
-    clearInterval(screenshotPollInterval);
-    screenshotPollInterval = null;
-    console.log('[DocuFlux] Auto-capture stopped');
+    };
+    const swallow = e => { e.preventDefault(); e.stopImmediatePropagation(); };
+    const click = e => {
+      swallow(e);
+      const selector = selectorFor(target(e));
+      endPicking();
+      chrome.runtime.sendMessage({ type: 'NEXT_BUTTON_PICKED', selector });
+    };
+    const key = e => { if (e.key === 'Escape') { swallow(e); endPicking(); } };
+    const listeners = { mousemove: move, mousedown: swallow, mouseup: swallow, click, keydown: key };
+    for (const [type, fn] of Object.entries(listeners)) addEventListener(type, fn, true);
+    endPicking = () => {
+      for (const [type, fn] of Object.entries(listeners)) removeEventListener(type, fn, true);
+      box.remove();
+      hint.remove();
+      endPicking = null;
+    };
   }
 
   // ─── Message Handler ──────────────────────────────────────────────────────────
@@ -602,16 +407,9 @@
       captureCurrentPage().then(sendResponse).catch(e => sendResponse({ error: e.message }));
       return true;
     }
-    if (message.type === 'START_AUTO_CAPTURE') {
-      startAutoCapture(message.config || {}).catch(e => {
-        chrome.runtime.sendMessage({ type: 'AUTO_CAPTURE_ERROR', reason: e.message });
-      });
-      sendResponse({ ok: true });
-    }
-    if (message.type === 'STOP_AUTO_CAPTURE') {
-      stopAutoCapture();
-      sendResponse({ ok: true });
-    }
+    if (message.type === 'DESCRIBE_PAGE') sendResponse(describePage());
+    if (message.type === 'TURN_PAGE') sendResponse(turnPage(message));
+    if (message.type === 'PICK_NEXT_BUTTON') { pickNextButton(); sendResponse({ ok: true }); }
   });
 
   // ─── Event Bridge (Playwright CDP integration) ────────────────────
@@ -639,6 +437,8 @@
 
   // Test exports
   if (typeof module !== 'undefined') {
-    module.exports = { findContentElement, elementToMarkdown, captureImages, captureCurrentPage };
+    module.exports = {
+      findContentElement, elementToMarkdown, captureImages, captureCurrentPage, describePage, turnPage, selectorFor,
+    };
   }
 })();

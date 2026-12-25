@@ -2,7 +2,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
-const { chrome, fakeServer, startExtension, resetBrowser } = require('./helpers/extension');
+const { chrome, fakeServer, startExtension, stopExtension, resetBrowser } = require('./helpers/extension');
 
 const texts = server => server.pages.map(p => p.text);
 const big = 'data:image/png;base64,' + 'A'.repeat(800 * 1024);
@@ -15,7 +15,7 @@ beforeEach(() => {
   ext = startExtension();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(() => { server.down = false; server.onRequest = null; vi.restoreAllMocks(); });
+afterEach(() => { stopExtension(); server.down = false; server.onRequest = null; vi.restoreAllMocks(); });
 
 describe('page delivery', () => {
   it('delivers pages in capture order', async () => {
@@ -255,15 +255,6 @@ describe('session state', () => {
     release();
     await new Promise(r => setTimeout(r, 50));
     expect(await ext.session()).toMatchObject({ title: 'Second', deliveryError: { message: 'mine' } });
-  });
-
-  it('stops auto-capture on pause, in the tab it runs in', async () => {
-    const sent = vi.spyOn(chrome.tabs, 'sendMessage');
-    await ext.start();
-    expect((await ext.send('START_AUTO_CAPTURE', { tabId: 7, config: {} })).autoTabId).toBe(7);
-    await ext.send('SET_PAUSED', { paused: true });
-    expect(sent).toHaveBeenLastCalledWith(7, { type: 'STOP_AUTO_CAPTURE' });
-    expect((await ext.session()).autoTabId).toBe(null);
   });
 
   it('stops at the page limit the server gave', async () => {

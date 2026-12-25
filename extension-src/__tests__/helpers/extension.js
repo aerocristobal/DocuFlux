@@ -3,6 +3,8 @@
  * them the way a browser does.
  */
 
+const fs = require('fs');
+const path = require('path');
 const chrome = require('./chrome-mock');
 
 const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
@@ -13,6 +15,7 @@ function fakeServer() {
     pages: [], uploads: [], sessions: 0, finished: 0, requests: [], down: false, loseResponses: 0,
     refuse: null, job: { job_status: 'processing', progress: 40 }, onRequest: null,
     async fetch(url, options = {}) {
+      if (url.startsWith('data:')) return { blob: async () => url };
       const { pathname } = new URL(url);
       server.requests.push(pathname);
       await server.onRequest?.(pathname);
@@ -50,23 +53,65 @@ function fakeServer() {
   return server;
 }
 
-const FILES = ['../../delivery.js', '../../background.js'].map(f => require.resolve(f));
+const FILES = ['delivery.js', 'site-profiles.js', 'auto-capture.js', 'background.js'];
+const SOURCE = FILES.map(f => fs.readFileSync(path.join(__dirname, '../..', f), 'utf8')).join('\n');
 
-/** Load the background scripts afresh, with nothing kept but what the browser keeps. */
+let nextTab = 100;
+const tabPages = new Map();
+chrome.tabs.sendMessage = async tabId => tabPages.get(tabId) ?? {};
+
+/** The extension APIs as one run of the scripts sees them: once stopped, no call returns. */
+function apisFor(run) {
+  const wrap = target => new Proxy(target, {
+    get(t, key) {
+      const value = t[key];
+      if (typeof value === 'function') {
+        return (...args) => (run.stopped ? new Promise(() => {}) : value.apply(t, args));
+      }
+      return value && typeof value === 'object' ? wrap(value) : value;
+    },
+  });
+  return wrap(chrome);
+}
+
+let currentRun = null;
+
+/** What the browser does to an idle or updated extension. Nothing it was doing continues. */
+function stopExtension() {
+  if (currentRun) currentRun.stopped = true;
+}
+
+/**
+ * Start the background scripts afresh, with nothing kept but what the browser keeps. They
+ * share one scope of their own, as in a browser, so a stopped copy cannot reach a new one.
+ */
 function startExtension() {
-  for (const e of [chrome.runtime.onMessage, chrome.alarms.onAlarm, chrome.tabs.onRemoved]) e._clear();
-  for (const f of FILES) delete require.cache[f];
-  const { handleMessage } = require('../../background.js');
+  stopExtension();
+  const run = currentRun = { stopped: false };
+  const fetchFor = (...args) => (run.stopped ? new Promise(() => {}) : globalThis.fetch(...args));
+  const scope = { browser: apisFor(run), fetch: fetchFor, importScripts() {}, module: undefined, require: undefined };
+  const load = new Function(...Object.keys(scope),
+    `const globalThis = { browser }; ${SOURCE}\nreturn { handleMessage, AUTO_TIMING, SITE_PROFILES };`);
+  const { handleMessage, ...internals } = load(...Object.values(scope));
   const send = (type, data = {}, tabId = 7) => handleMessage({ type, ...data }, { tab: { id: tabId } });
   return {
+    ...internals,
     send,
     session: () => send('GET_SESSION'),
     start: (extra = {}) => send('CREATE_SESSION', { title: 'T', toFormat: 'markdown', ...extra }),
-    page: (text, extra = {}) => send('SUBMIT_PAGE', { pageData: { text, images: [], ...extra } }),
+    /** Capture a page with this content. Each comes from its own tab, so calls can overlap. */
+    page(text, extra = {}) {
+      const tabId = nextTab++;
+      tabPages.set(tabId, { text, images: [], ...extra });
+      return send('CAPTURE_TAB', { tabId });
+    },
   };
 }
 
 function resetBrowser() {
+  stopExtension();
+  for (const e of [chrome.runtime.onMessage, chrome.runtime.onConnect, chrome.alarms.onAlarm,
+    chrome.tabs.onRemoved, chrome.permissions.onAdded, chrome.storage.onChanged]) e._clear();
   chrome.storage.local._clear();
   chrome.storage.session._clear();
   chrome.alarms._set.clear();
@@ -74,4 +119,4 @@ function resetBrowser() {
   globalThis.indexedDB = new IDBFactory();
 }
 
-module.exports = { chrome, fakeServer, startExtension, resetBrowser };
+module.exports = { chrome, fakeServer, startExtension, stopExtension, resetBrowser };
