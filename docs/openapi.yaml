@@ -929,14 +929,34 @@ paths:
                 type: object
                 properties:
                   session_id: {type: string}
-                  status: {type: string, enum: [active, finishing, done, expired]}
+                  status: {type: string, enum: [active, assembling, finished, failed]}
                   job_id: {$ref: '#/components/schemas/JobId'}
                   page_count: {type: integer}
                   batches_queued: {type: integer}
                   batches_done: {type: integer}
-                  batches_failed: {type: integer}
+                  job_status: {type: string, enum: [capturing, processing, success, failure, expired]}
+                  progress: {type: integer, minimum: 0, maximum: 100}
+                  error: {type: string, description: Present when assembly failed}
+                  batch_warnings: {type: string, description: Present when some pages may be missing}
+                  download_url: {type: string, description: Present when job_status is success}
         '400': {description: Invalid session ID}
         '404': {description: Session not found}
+
+  /api/v1/capture/health:
+    get:
+      summary: Capture API reachability check
+      security: []
+      tags: [Capture]
+      responses:
+        '200':
+          description: Server is reachable
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [ok]}
+                  max_pages: {type: integer}
 
   # ─── Admin (ADMIN_API_SECRET) ───────────────────────────
 

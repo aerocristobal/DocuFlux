@@ -2,7 +2,13 @@
 Browser extension capture tasks: layout analysis, page turning, batch OCR, assembly.
 """
 
+import base64
+import gc
+import hashlib
+import io
 import os
+import re
+import shutil
 import subprocess
 import time
 import json
@@ -11,6 +17,22 @@ import logging
 from werkzeug.utils import secure_filename
 
 import tasks as _pkg
+from tasks import surya_lifecycle as _surya
+
+# A page with less text than this and a screenshot could not be read from the DOM, so its
+# screenshot is OCR'd. Mirrors MIN_PAGE_TEXT in web/routes/capture.py.
+MIN_PAGE_TEXT = 50
+
+# Batches may run on another worker, so assembly re-queues itself until they settle:
+# 360 x 10 s = one hour, twice the longest task a batch can be stuck behind.
+BATCH_WAIT_ATTEMPTS = 360
+BATCH_WAIT_SECONDS = 10
+
+# How long a failed session can be finished again before its files are cleaned up.
+FAILED_JOB_TTL = 3600
+
+# Exactly what the image upload endpoint generates; anything else is not ours to open.
+_IMAGE_REF_RE = re.compile(r'^images/[0-9a-f]{16}\.[A-Za-z0-9]{1,8}$')
 
 
 @_pkg.celery.task(
@@ -166,6 +188,161 @@ def agentic_page_turner(job_id, start_url, next_button_selector,
         raise
 
 
+def _page_order(page):
+    """Capture order: the extension's sequence number, else the older page_hint."""
+    sequence = page.get('page_sequence')
+    return (0, sequence) if sequence is not None else (1, page.get('page_hint', 0))
+
+
+def _load_pages(session_id, start=0, end=-1):
+    raw = _pkg.redis_client.lrange(f"capture:session:{session_id}:pages", start, end)
+    return sorted((json.loads(p) for p in raw), key=_page_order)
+
+
+def _image_bytes(job_id, img):
+    """Bytes of a captured image, whether sent inline or uploaded separately."""
+    if img.get('b64'):
+        return base64.b64decode(img['b64'].split(',', 1)[-1])
+    ref = img.get('ref')
+    if ref:
+        if not _IMAGE_REF_RE.match(str(ref)):
+            raise ValueError(f"invalid image reference {ref!r}")
+        return _pkg.storage.read_file(job_id, ref, folder='upload')
+    return None
+
+
+def _ocr_source(page, force_ocr):
+    """The image to OCR for this page, or None when its text should be used."""
+    images = [i for i in page.get('images', []) if i.get('b64') or i.get('ref')]
+    screenshot = next((i for i in images if i.get('is_screenshot')), None)
+    has_text = len(page.get('text', '').strip()) >= MIN_PAGE_TEXT
+    if screenshot and (force_ocr or not has_text):
+        return screenshot
+    if force_ocr and not has_text and images:
+        return images[0]
+    return None
+
+
+def _ocr_images(pil_images, job_id):
+    """OCR page images. Returns (markdown, {name: image}, objects to release).
+
+    Uses Marker where it is installed (the 'gpu' worker) and Tesseract elsewhere.
+    """
+    try:
+        from marker.converters.pdf import PdfConverter
+        from marker.output import text_from_rendered
+    except ImportError:
+        import pytesseract
+        texts = [pytesseract.image_to_string(img).strip() for img in pil_images]
+        return "\n\n".join(t for t in texts if t), {}, ()
+
+    pdf_buf = io.BytesIO()
+    pil_images[0].save(pdf_buf, format='PDF', save_all=True, append_images=pil_images[1:], resolution=150)
+    pdf_buf.seek(0)
+    with _surya.inference_session(job_id, job_id):
+        converter = PdfConverter(artifact_dict=_pkg.get_model_dict(), config={'force_ocr': True})
+        rendered = converter(pdf_buf)
+    markdown, _, images = text_from_rendered(rendered)
+    return markdown, images or {}, (converter, rendered)
+
+
+class _PageRenderer:
+    """Turns captured pages into Markdown parts, writing their images to images_dir.
+
+    prefix keeps names from different batches apart once they share one directory.
+    """
+
+    def __init__(self, session_id, job_id, images_dir, force_ocr, prefix=''):
+        self.session_id = session_id
+        self.job_id = job_id
+        self.images_dir = images_dir
+        self.force_ocr = force_ocr
+        self.prefix = prefix
+        self.image_count = 0
+        self._written = {}
+
+    def render(self, pages):
+        parts = []
+        run = []   # consecutive pages to OCR together, as (page, image)
+        for page in pages:
+            pil_image = self._open_ocr_source(page)
+            if pil_image is not None:
+                run.append(pil_image)
+                continue
+            if run:
+                parts.append(self._ocr(run))
+                run = []
+            parts.append(self._text(page))
+        if run:
+            parts.append(self._ocr(run))
+        return [p for p in parts if p.strip()]
+
+    def _open_ocr_source(self, page):
+        source = _ocr_source(page, self.force_ocr)
+        if source is None:
+            return None
+        from PIL import Image as PILImage
+        try:
+            return PILImage.open(io.BytesIO(_image_bytes(self.job_id, source))).convert('RGB')
+        except Exception as e:
+            logging.warning(f"Job {self.job_id}: failed to decode screenshot: {e}")
+            return None
+
+    def _ocr(self, pil_images):
+        markdown, images, to_release = _ocr_images(pil_images, self.job_id)
+        base_offset = 0
+        if images:
+            # Shared by every batch of the session, so their images never collide.
+            counter_key = f"capture:session:{self.session_id}:image_counter"
+            base_offset = _pkg.redis_client.incrby(counter_key, len(images)) - len(images)
+            _pkg.redis_client.expire(counter_key, _pkg.app_settings.capture_session_ttl)
+        for i, (name, image) in enumerate(sorted(images.items())):
+            final_name = f"img_{base_offset + i:05d}.png"
+            image.save(os.path.join(self.images_dir, final_name))
+            markdown = markdown.replace(f"({name})", f"(images/{final_name})")
+            self.image_count += 1
+        if to_release:
+            # This task's own objects only, never the shared inference server, which
+            # belongs to worker shutdown.
+            _pkg._cleanup_marker_memory(*to_release)
+        return markdown
+
+    def _text(self, page):
+        text = page.get('text', '')
+        for img in page.get('images', []):
+            if img.get('is_screenshot'):
+                continue
+            filename = img.get('filename') or f'image_{self.image_count}.png'
+            try:
+                data = _image_bytes(self.job_id, img)
+                if not data:
+                    continue
+                name = self._write_image(filename, data)
+            except Exception as e:
+                logging.warning(f"Failed to save image {filename}: {e}")
+                continue
+            if f"({filename})" in text:
+                text = text.replace(f"({filename})", f"(images/{name})")
+            else:
+                text += f"\n\n![{img.get('alt', '')}](images/{name})"
+        # blob: URLs only resolve in the tab they came from.
+        return re.sub(r'!\[[^\]]*\]\(blob:[^)]+\)', '', text)
+
+    def _write_image(self, filename, data):
+        """Write once per distinct content; pages may reuse a name for another image."""
+        name = self.prefix + (secure_filename(filename) or f"image_{self.image_count}.png")
+        digest = hashlib.sha256(data).hexdigest()
+        if self._written.get(name, digest) != digest:
+            stem, ext = os.path.splitext(name)
+            name = f"{stem}_{digest[:12]}{ext}"
+        if name not in self._written:
+            with open(os.path.join(self.images_dir, name), 'wb') as f:
+                f.write(data)
+            self._written[name] = digest
+            self.image_count += 1
+        return name
+
+
 @_pkg.celery.task(
     name='tasks.process_capture_batch',
     time_limit=900,
@@ -173,22 +350,17 @@ def agentic_page_turner(job_id, start_url, next_button_selector,
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def process_capture_batch(session_id, job_id, batch_index, page_start, page_end):
-    """Process a batch of captured pages through Marker OCR."""
-    import base64
-    import io as io_module
-    import json as json_module
-    import gc
-    import re as re_module
+def process_capture_batch(session_id, job_id, batch_index, page_start, page_end, force_ocr=True):
+    """Render a batch of captured pages, reading screenshots with OCR.
 
-    # Access via _pkg so test patches work
-
+    force_ocr defaults to True for batches queued before it was an argument, which only
+    force-OCR sessions produced.
+    """
     batch_key = f"capture:batch:{session_id}:{batch_index}"
     session_key = f"capture:session:{session_id}"
     batch_subpath = os.path.join('batches', f'batch_{batch_index}')
     _pkg.storage.makedirs(job_id, os.path.join(batch_subpath, 'images'), folder='output')
     batch_dir = _pkg.storage.get_local_path(job_id, batch_subpath, folder='output')
-    batch_images_dir = os.path.join(batch_dir, 'images')
 
     logging.info(f"Processing capture batch {batch_index}: session={session_id}, pages={page_start}-{page_end}")
 
@@ -198,106 +370,27 @@ def process_capture_batch(session_id, job_id, batch_index, page_start, page_end)
     })
 
     try:
-        pages_raw = _pkg.redis_client.lrange(f"capture:session:{session_id}:pages", page_start, page_end - 1)
-        pages = [json_module.loads(p) for p in pages_raw]
-        pages.sort(key=lambda p: p.get('page_hint', 0))
-
-        ocr_images_b64 = []
-        for page in pages:
-            page_imgs = page.get('images', [])
-            chosen = next((i for i in page_imgs if i.get('is_screenshot') and i.get('b64')), None)
-            if chosen is None:
-                chosen = next((i for i in page_imgs if i.get('b64')), None)
-            if chosen:
-                ocr_images_b64.append(chosen['b64'])
-
-        if not ocr_images_b64:
-            with open(os.path.join(batch_dir, 'batch.md'), 'w', encoding='utf-8') as f:
-                f.write('')
-            _pkg.redis_client.hset(batch_key, mapping={
-                'status': 'done',
-                'completed_at': str(time.time()),
-                'image_count': '0',
-            })
-            _pkg.redis_client.hincrby(session_key, 'batches_done', 1)
-            logging.info(f"Batch {batch_index} done (no images): session={session_id}")
-            return {'status': 'success', 'images': 0}
-
-        from PIL import Image as PILImage
-        pil_images = []
-        for img_b64 in ocr_images_b64:
-            try:
-                if ',' in img_b64:
-                    img_b64 = img_b64.split(',', 1)[1]
-                pil_img = PILImage.open(io_module.BytesIO(base64.b64decode(img_b64))).convert('RGB')
-                pil_images.append(pil_img)
-            except Exception as e:
-                logging.warning(f"Batch {batch_index}: failed to decode screenshot: {e}")
-
-        if not pil_images:
-            with open(os.path.join(batch_dir, 'batch.md'), 'w', encoding='utf-8') as f:
-                f.write('')
-            _pkg.redis_client.hset(batch_key, mapping={
-                'status': 'done',
-                'completed_at': str(time.time()),
-                'image_count': '0',
-            })
-            _pkg.redis_client.hincrby(session_key, 'batches_done', 1)
-            return {'status': 'success', 'images': 0}
-
-        pdf_buf = io_module.BytesIO()
-        pil_images[0].save(pdf_buf, format='PDF', save_all=True, append_images=pil_images[1:], resolution=150)
-        pdf_buf.seek(0)
-
-        artifacts = _pkg.get_model_dict()
-        from marker.converters.pdf import PdfConverter
-        from marker.output import text_from_rendered
-
-        converter = PdfConverter(artifact_dict=artifacts, config={'force_ocr': True})
-        rendered = converter(pdf_buf)
-        markdown_text, _, marker_images = text_from_rendered(rendered)
-
-        img_count_key = f"capture:session:{session_id}:image_counter"
-        num_images = len(marker_images or {})
-        if num_images > 0:
-            new_total = _pkg.redis_client.incrby(img_count_key, num_images)
-            _pkg.redis_client.expire(img_count_key, _pkg.app_settings.capture_session_ttl)
-            base_offset = new_total - num_images
-        else:
-            base_offset = 0
-
-        image_count = 0
-        for i, (img_name, img_obj) in enumerate(sorted((marker_images or {}).items())):
-            global_idx = base_offset + i
-            final_name = f"img_{global_idx:05d}.png"
-            img_obj.save(os.path.join(batch_images_dir, final_name))
-            markdown_text = re_module.sub(
-                re_module.escape(f"({img_name})"),
-                f"(images/{final_name})",
-                markdown_text,
-            )
-            image_count += 1
+        renderer = _PageRenderer(session_id, job_id, os.path.join(batch_dir, 'images'),
+                                 force_ocr, prefix=f'b{batch_index}_')
+        parts = renderer.render(_load_pages(session_id, page_start, page_end - 1))
 
         with open(os.path.join(batch_dir, 'batch.md'), 'w', encoding='utf-8') as f:
-            f.write(markdown_text)
+            f.write("\n\n---\n\n".join(parts))
 
         _pkg.redis_client.hset(batch_key, mapping={
             'status': 'done',
             'completed_at': str(time.time()),
-            'image_count': str(image_count),
+            'image_count': str(renderer.image_count),
         })
-        _pkg.redis_client.hincrby(session_key, 'batches_done', 1)
+        batches_done = _pkg.redis_client.hincrby(session_key, 'batches_done', 1)
 
         batches_queued = int(_pkg.redis_client.hget(session_key, 'batches_queued') or 1)
-        batches_done = int(_pkg.redis_client.hget(session_key, 'batches_done') or 1)
-        progress = int((batches_done / batches_queued) * 75)
+        progress = min(75, int(int(batches_done) / batches_queued * 75))
         _pkg.update_job_metadata(job_id, {'progress': str(progress)})
 
-        logging.info(f"Batch {batch_index} done: session={session_id}, images={image_count}")
-
-        _pkg._cleanup_marker_memory(converter, rendered)
+        logging.info(f"Batch {batch_index} done: session={session_id}, images={renderer.image_count}")
         gc.collect()
-        return {'status': 'success', 'images': image_count}
+        return {'status': 'success', 'images': renderer.image_count}
 
     except Exception as e:
         error_msg = str(e)
@@ -310,6 +403,35 @@ def process_capture_batch(session_id, job_id, batch_index, page_start, page_end)
         raise
 
 
+def _batch_statuses(session_id, count):
+    return [_pkg.redis_client.hget(f"capture:batch:{session_id}:{i}", 'status') or 'unknown'
+            for i in range(count)]
+
+
+def _merge_batches(session_id, statuses, output_dir, images_dir):
+    """Join finished batches. Returns (parts, image count, number of missing batches)."""
+    parts = []
+    image_count = missing = 0
+    for i, status in enumerate(statuses):
+        batch_dir = os.path.join(output_dir, 'batches', f'batch_{i}')
+        md_path = os.path.join(batch_dir, 'batch.md')
+        if status != 'done' or not os.path.exists(md_path):
+            missing += 1
+            parts.append(f"\n\n> **⚠ Batch {i} failed to process — these pages may be missing.**\n\n")
+            logging.warning(f"Batch {i} is {status} for session {session_id}; inserting tombstone")
+            continue
+        with open(md_path, 'r', encoding='utf-8') as f:
+            parts.append(f.read())
+        batch_images_dir = os.path.join(batch_dir, 'images')
+        if os.path.exists(batch_images_dir):
+            for img_name in sorted(os.listdir(batch_images_dir)):
+                shutil.copy2(os.path.join(batch_images_dir, img_name), os.path.join(images_dir, img_name))
+                image_count += 1
+    if missing == len(statuses):
+        raise ValueError("Text recognition failed for every page")
+    return parts, image_count, missing
+
+
 @_pkg.celery.task(
     name='tasks.assemble_capture_session',
     time_limit=600,
@@ -317,201 +439,67 @@ def process_capture_batch(session_id, job_id, batch_index, page_start, page_end)
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def assemble_capture_session(session_id, job_id):
-    """Assembles captured browser extension pages into a single Markdown document."""
-    import base64
-    import json as json_module
-    import gc
-    import shutil
+def assemble_capture_session(session_id, job_id, wait_attempt=0):
+    """Assembles captured browser extension pages into a single document."""
+    if _pkg.redis_client.hget(f"job:{job_id}", 'status') == 'SUCCESS':
+        # Redelivered after finishing: the pages are gone, so running again would turn a
+        # finished document into a failure.
+        return {"status": "skipped", "reason": "already assembled"}
 
-    # Access via _pkg so test patches work
-
-    logging.info(f"Starting capture assembly: session={session_id}, job={job_id}")
-    _pkg.update_job_metadata(job_id, {
-        'status': 'PROCESSING',
-        'started_at': str(time.time()),
-        'progress': '10',
-    })
+    session_key = f"capture:session:{session_id}"
+    if wait_attempt == 0:
+        logging.info(f"Starting capture assembly: session={session_id}, job={job_id}")
+        _pkg.update_job_metadata(job_id, {
+            'status': 'PROCESSING',
+            'started_at': str(time.time()),
+        })
 
     try:
-        session_key = f"capture:session:{session_id}"
         session_meta = _pkg.redis_client.hgetall(session_key)
+        statuses = _batch_statuses(session_id, int(session_meta.get('batches_queued', 0)))
+        if wait_attempt < BATCH_WAIT_ATTEMPTS and any(s in ('queued', 'processing') for s in statuses):
+            _pkg.celery.send_task(
+                'tasks.assemble_capture_session',
+                args=[session_id, job_id],
+                kwargs={'wait_attempt': wait_attempt + 1},
+                countdown=BATCH_WAIT_SECONDS,
+                queue='default',
+            )
+            return {"status": "waiting", "batches": statuses}
+
         title = session_meta.get('title', 'Captured Document')
         to_format = session_meta.get('to_format', 'markdown')
         source_url = session_meta.get('source_url', '')
 
-        pages_raw = _pkg.redis_client.lrange(f"capture:session:{session_id}:pages", 0, -1)
-        if not pages_raw:
+        pages = _load_pages(session_id)
+        if not pages:
             raise ValueError("No pages found in capture session")
 
-        pages = [json_module.loads(p) for p in pages_raw]
-        pages.sort(key=lambda p: p.get('page_hint', 0))
-
-        _pkg.update_job_metadata(job_id, {'progress': '20'})
+        _pkg.update_job_metadata(job_id, {'progress': '78'})
 
         _pkg.storage.makedirs(job_id, 'images', folder='output')
         output_dir = _pkg.storage.get_local_path(job_id, folder='output')
         images_dir = os.path.join(output_dir, 'images')
-
         safe_title = secure_filename(title) or f"capture_{job_id}"
-        force_ocr = session_meta.get('force_ocr', 'false').lower() == 'true'
-        batches_queued = int(session_meta.get('batches_queued', 0))
 
-        if force_ocr and batches_queued > 0:
-            # Batch merge path
-            _pkg.update_job_metadata(job_id, {'progress': '78'})
-            all_markdown_parts = []
-            total_images = 0
-            batches_failed = int(session_meta.get('batches_failed', 0))
-
-            for i in range(batches_queued):
-                batch_key = f"capture:batch:{session_id}:{i}"
-                batch_status = _pkg.redis_client.hget(batch_key, 'status') or 'unknown'
-                batch_dir = os.path.join(output_dir, 'batches', f'batch_{i}')
-
-                if batch_status == 'failed':
-                    all_markdown_parts.append(
-                        f"\n\n> **⚠ Batch {i} failed to process — these pages may be missing.**\n\n"
-                    )
-                    logging.warning(f"Batch {i} failed for session {session_id}; inserting tombstone")
-                    continue
-
-                md_path = os.path.join(batch_dir, 'batch.md')
-                if os.path.exists(md_path):
-                    with open(md_path, 'r', encoding='utf-8') as f:
-                        all_markdown_parts.append(f.read())
-
-                batch_images_dir = os.path.join(batch_dir, 'images')
-                if os.path.exists(batch_images_dir):
-                    for img_name in sorted(os.listdir(batch_images_dir)):
-                        shutil.copy2(
-                            os.path.join(batch_images_dir, img_name),
-                            os.path.join(images_dir, img_name),
-                        )
-                        total_images += 1
-
-            front_matter = f"---\ntitle: {title}\nsource: {source_url}\npages: {len(pages)}\n---\n\n"
-            merged_content = front_matter + "\n\n---\n\n".join(all_markdown_parts)
-            image_count = total_images
-
-            _pkg.storage.delete_subpath(job_id, 'batches', folder='output')
-
-        elif force_ocr:
-            # Fallback: force_ocr session with no pre-processed batches
-            import io as io_module
-            from PIL import Image as PILImage
-
-            ocr_images_b64 = []
-            for page in pages:
-                page_imgs = page.get('images', [])
-                chosen = next((i for i in page_imgs if i.get('is_screenshot') and i.get('b64')), None)
-                if chosen is None:
-                    chosen = next((i for i in page_imgs if i.get('b64')), None)
-                if chosen:
-                    ocr_images_b64.append(chosen['b64'])
-
-            if not ocr_images_b64:
-                raise ValueError("No valid page images found for OCR")
-
-            logging.info(f"OCR fallback path: assembling {len(ocr_images_b64)} page images via Marker for job {job_id}")
-            _pkg.update_job_metadata(job_id, {'progress': '30'})
-
-            pil_images = []
-            for img_b64 in ocr_images_b64:
-                try:
-                    if ',' in img_b64:
-                        img_b64 = img_b64.split(',', 1)[1]
-                    pil_img = PILImage.open(io_module.BytesIO(base64.b64decode(img_b64))).convert('RGB')
-                    pil_images.append(pil_img)
-                except Exception as e:
-                    logging.warning(f"Failed to decode screenshot: {e}")
-
-            if not pil_images:
-                raise ValueError("No valid page images found for OCR")
-
-            pdf_buf = io_module.BytesIO()
-            pil_images[0].save(pdf_buf, format='PDF', save_all=True, append_images=pil_images[1:], resolution=150)
-            pdf_buf.seek(0)
-
-            _pkg.update_job_metadata(job_id, {'progress': '45'})
-
-            artifacts = _pkg.get_model_dict()
-            from marker.converters.pdf import PdfConverter
-            from marker.output import text_from_rendered
-
-            converter = PdfConverter(artifact_dict=artifacts, config={'force_ocr': True})
-            rendered = converter(pdf_buf)
-
-            _pkg.update_job_metadata(job_id, {'progress': '80'})
-
-            markdown_text, _, marker_images = text_from_rendered(rendered)
-
-            # Marker 2 lifecycle: release this task's local converter/rendered
-            # objects the same way process_capture_batch does — never the
-            # shared inference server, which belongs to worker shutdown.
-            _pkg._cleanup_marker_memory(converter, rendered)
-            converter = rendered = None
-
-            image_count = 0
-            for img_name, img_obj in (marker_images or {}).items():
-                safe_img_name = secure_filename(img_name) or f"image_{image_count}.png"
-                img_obj.save(os.path.join(images_dir, safe_img_name))
-                markdown_text = markdown_text.replace(f"({img_name})", f"(images/{safe_img_name})")
-                image_count += 1
-
-            front_matter = f"---\ntitle: {title}\nsource: {source_url}\npages: {len(pages)}\n---\n\n"
-            merged_content = front_matter + markdown_text
-            batches_failed = 0
-
+        batches_missing = 0
+        if statuses:
+            parts, image_count, batches_missing = _merge_batches(
+                session_id, statuses, output_dir, images_dir)
         else:
-            # Text assembly path
-            all_markdown_parts = []
-            image_count = 0
+            force_ocr = str(session_meta.get('force_ocr', 'false')).lower() == 'true'
+            renderer = _PageRenderer(session_id, job_id, images_dir, force_ocr)
+            parts = renderer.render(pages)
+            image_count = renderer.image_count
 
-            for page in pages:
-                page_text = page.get('text', '')
-                page_images = page.get('images', [])
-
-                for img_info in page_images:
-                    if img_info.get('is_screenshot'):
-                        continue
-                    img_filename = img_info.get('filename', f'image_{image_count}.png')
-                    img_b64 = img_info.get('b64', '')
-
-                    if img_b64:
-                        try:
-                            if ',' in img_b64:
-                                img_b64 = img_b64.split(',', 1)[1]
-                            img_data = base64.b64decode(img_b64)
-                            safe_img_filename = secure_filename(img_filename) or f"image_{image_count}.png"
-                            img_save_path = os.path.join(images_dir, safe_img_filename)
-                            with open(img_save_path, 'wb') as f:
-                                f.write(img_data)
-                            if f"({img_filename})" in page_text:
-                                page_text = page_text.replace(f"({img_filename})", f"(images/{safe_img_filename})")
-                            else:
-                                alt = img_info.get('alt', '')
-                                page_text += f"\n\n![{alt}](images/{safe_img_filename})"
-                            image_count += 1
-                        except Exception as e:
-                            logging.warning(f"Failed to save image {img_filename}: {e}")
-
-                import re as re_module
-                page_text = re_module.sub(r'!\[[^\]]*\]\(blob:[^)]+\)', '', page_text)
-                all_markdown_parts.append(page_text)
-
-            front_matter = f"---\ntitle: {title}\nsource: {source_url}\npages: {len(pages)}\n---\n\n"
-            merged_content = front_matter + "\n\n---\n\n".join(all_markdown_parts)
-            batches_failed = 0
+        front_matter = f"---\ntitle: {title}\nsource: {source_url}\npages: {len(pages)}\n---\n\n"
+        merged_content = front_matter + "\n\n---\n\n".join(parts)
 
         _pkg.update_job_metadata(job_id, {'progress': '85'})
 
-        output_filename = f"{safe_title}.md"
-        output_path = os.path.join(output_dir, output_filename)
+        output_path = os.path.join(output_dir, f"{safe_title}.md")
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(merged_content)
-
-        _pkg.redis_client.delete(f"capture:session:{session_id}:pages")
 
         _pkg.update_job_metadata(job_id, {'progress': '88'})
 
@@ -522,19 +510,20 @@ def assemble_capture_session(session_id, job_id):
                 'latex': 'tex', 'odt': 'odt', 'rtf': 'rtf',
             }
             out_ext = format_extensions.get(to_format, to_format)
-            converted_filename = f"{safe_title}.{out_ext}"
-            converted_path = os.path.join(output_dir, converted_filename)
+            converted_path = os.path.join(output_dir, f"{safe_title}.{out_ext}")
 
             cmd = ['pandoc', '-f', 'markdown', '-t', to_format, output_path, '-o', converted_path]
             subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
             os.remove(output_path)
-            file_count = 1 + image_count
-        else:
-            file_count = 1 + image_count
 
+        file_count = 1 + image_count
         if image_count == 0 and os.path.exists(images_dir):
             os.rmdir(images_dir)
-            file_count = 1
+
+        # Only now that a document exists: until here a failed session can be retried.
+        _pkg.redis_client.delete(f"{session_key}:pages")
+        _pkg.storage.delete_subpath(job_id, 'batches', folder='output')
+        _pkg.storage.delete_subpath(job_id, 'images', folder='upload')
 
         success_meta = {
             'status': 'SUCCESS',
@@ -543,10 +532,11 @@ def assemble_capture_session(session_id, job_id):
             'file_count': str(file_count),
             'encrypted': 'false',
         }
-        if batches_failed > 0:
-            success_meta['batch_warnings'] = f"{batches_failed} batch(es) had failures — some pages may be missing"
+        if batches_missing > 0:
+            success_meta['batch_warnings'] = f"{batches_missing} batch(es) had failures — some pages may be missing"
         _pkg.update_job_metadata(job_id, success_meta)
         _pkg.redis_client.expire(f"job:{job_id}", 7200)
+        _pkg.redis_client.hset(session_key, 'status', 'finished')
 
         logging.info(f"Capture assembly complete: job={job_id}, pages={len(pages)}, images={image_count}")
         gc.collect()
@@ -561,7 +551,9 @@ def assemble_capture_session(session_id, job_id):
             'error': error_msg[:500],
             'progress': '0',
         })
-        _pkg.redis_client.expire(f"job:{job_id}", 600)
+        _pkg.redis_client.expire(f"job:{job_id}", FAILED_JOB_TTL)
+        if _pkg.redis_client.exists(session_key):
+            _pkg.redis_client.hset(session_key, 'status', 'failed')
         raise
     finally:
         _pkg.storage.cleanup_local_stage(job_id)

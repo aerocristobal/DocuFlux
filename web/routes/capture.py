@@ -1,5 +1,6 @@
 """Browser extension capture session route handlers."""
 
+import hashlib
 import os
 import re
 import uuid
@@ -7,14 +8,97 @@ import time
 import json
 
 from flask import Blueprint, request, jsonify
+from redis.exceptions import LockError
 
+import surya_state
 import web.app as _app_mod
 from formats import FORMATS
-from web.captures import GLOBAL_INDEX_KEY, capture_owners, client_id_from_request, owner_index_key
+from web.captures import (
+    GLOBAL_INDEX_KEY, capture_download_url, capture_owners, client_id_from_request, owner_index_key,
+)
 from web.validation import require_valid_uuid, sanitize_string
 from job_metadata import build_job_metadata
 
 capture_bp = Blueprint('capture', __name__)
+
+# A page with less text than this and a screenshot is one the extension could not read
+# (canvas readers such as Kindle), so its screenshot has to be OCR'd. Mirrors
+# MIN_PAGE_TEXT in worker/tasks/capture.py.
+MIN_PAGE_TEXT = 50
+
+
+def _session_lock(session_id):
+    """Serialize changes to one session.
+
+    Page count, the seen-pages set and the batch cursor are read, then written; two
+    requests interleaving would lose a count or queue the same batch twice.
+    """
+    return _app_mod.redis_client.lock(
+        f"capture:session:{session_id}:lock", timeout=30, blocking_timeout=10)
+
+
+@capture_bp.errorhandler(LockError)
+def _session_busy(_error):
+    return jsonify({'error': 'Session is busy, please retry'}), 503
+
+
+def _needs_ocr(text, images):
+    return len(text.strip()) < MIN_PAGE_TEXT and any(i.get('is_screenshot') for i in images)
+
+
+def _is_true(value):
+    return str(value).lower() == 'true'
+
+
+def _ocr_queue():
+    """The queue whose worker can OCR a batch, waking the AI engine if it is used.
+
+    Marker only exists on the 'gpu' worker. Without a usable GPU the batch goes to the
+    light worker, which falls back to Tesseract.
+    """
+    r = _app_mod.redis_client
+    mode = surya_state.get_ocr_settings(r, _app_mod.app_settings)['mode']
+    if mode == 'cpu_only' or not surya_state.surya_supported(r):
+        return 'default'
+    surya_state.set_desired(r, 'running')
+    surya_state.touch_last_used(r)
+    return 'gpu'
+
+
+def _send_batch(session_id, session_meta, batch_index, page_start, page_end):
+    """Mark a batch queued and dispatch it."""
+    batch_key = f"capture:batch:{session_id}:{batch_index}"
+    _app_mod.redis_client.hset(batch_key, mapping={
+        'status': 'queued',
+        'page_start': str(page_start),
+        'page_end': str(page_end),
+    })
+    _app_mod.redis_client.expire(batch_key, _app_mod.app_settings.capture_session_ttl)
+    _app_mod.celery.send_task(
+        'tasks.process_capture_batch',
+        args=[session_id, session_meta.get('job_id'), batch_index, page_start, page_end,
+              _is_true(session_meta.get('force_ocr'))],
+        queue=_ocr_queue(),
+    )
+
+
+def _queue_next_batch(session_id, session_meta, page_end):
+    """Dispatch every page not yet covered by a batch, up to page_end."""
+    batch_index = int(session_meta.get('batches_queued', 0))
+    page_start = int(session_meta.get('next_batch_start', 0))
+    _app_mod.redis_client.hset(f"capture:session:{session_id}", mapping={
+        'batches_queued': str(batch_index + 1),
+        'next_batch_start': str(page_end),
+    })
+    _send_batch(session_id, session_meta, batch_index, page_start, page_end)
+
+
+@capture_bp.route('/api/v1/capture/health', methods=['GET'])
+@_app_mod.csrf.exempt
+@_app_mod.limiter.limit("600 per hour")
+def capture_health():
+    """Reachability check for the extension; inside the capture CORS rule, unlike /healthz."""
+    return jsonify({'status': 'ok', 'max_pages': _app_mod.app_settings.max_capture_pages}), 200
 
 
 @capture_bp.route('/api/v1/capture/sessions', methods=['POST'])
@@ -45,6 +129,12 @@ def capture_create_session():
         status='CAPTURING', created_at=now, progress='0',
         session_id=session_id,
     ))
+
+    # Same retention as every other job. An abandoned session's metadata expires, after
+    # which cleanup treats its files as orphans.
+    session_ttl = _app_mod.app_settings.capture_session_ttl
+    _app_mod.redis_client.expire(f"job:{job_id}", session_ttl + 3600)
+    _app_mod.redis_client.zadd('jobs:active', {job_id: time.time()})
 
     _app_mod.redis_client.lpush(GLOBAL_INDEX_KEY, job_id)
     _app_mod.redis_client.ltrim(GLOBAL_INDEX_KEY, 0, 99)
@@ -94,67 +184,71 @@ def capture_create_session():
 @require_valid_uuid('session_id')
 def capture_add_page(session_id):
     """Submit a captured page to an existing session."""
+    data = request.get_json(silent=True) or {}
+    images = data.get('images') or []
+    if not isinstance(images, list) or not all(isinstance(i, dict) for i in images):
+        return jsonify({'error': 'images must be a list of objects'}), 400
+    page_sequence = data.get('page_sequence')
+    if page_sequence is not None and not isinstance(page_sequence, int):
+        return jsonify({'error': 'page_sequence must be an integer'}), 400
 
+    with _session_lock(session_id):
+        return _add_page(session_id, data, images, page_sequence)
+
+
+def _add_page(session_id, data, images, page_sequence):
+    r = _app_mod.redis_client
+    ttl = _app_mod.app_settings.capture_session_ttl
     session_key = f"capture:session:{session_id}"
-    session_meta = _app_mod.redis_client.hgetall(session_key)
+    pages_key = f"{session_key}:pages"
+    seen_key = f"{session_key}:seen_pages"
+
+    session_meta = r.hgetall(session_key)
     if not session_meta:
         return jsonify({'error': 'Session not found or expired'}), 404
     if session_meta.get('status') != 'active':
         return jsonify({'error': 'Session is not active'}), 409
 
     page_count = int(session_meta.get('page_count', 0))
+    # Before the limit check: a client re-sending the last allowed page because it never
+    # saw the response must be told it arrived, not that there is no room for it.
+    if page_sequence is not None and r.sismember(seen_key, str(page_sequence)):
+        return jsonify({'status': 'duplicate', 'page_count': page_count}), 200
     if page_count >= _app_mod.app_settings.max_capture_pages:
         return jsonify({'error': f'Maximum pages ({_app_mod.app_settings.max_capture_pages}) reached'}), 422
-
-    data = request.get_json(silent=True) or {}
-
-    page_sequence = data.get('page_sequence')
-    if page_sequence is not None:
-        seen_key = f"capture:session:{session_id}:seen_pages"
-        if _app_mod.redis_client.sismember(seen_key, str(page_sequence)):
-            return jsonify({'status': 'duplicate', 'page_count': page_count}), 200
-        _app_mod.redis_client.sadd(seen_key, str(page_sequence))
-        _app_mod.redis_client.expire(seen_key, _app_mod.app_settings.capture_session_ttl)
 
     page_data = {
         'url': sanitize_string(data.get('url', ''), max_length=500),
         'title': sanitize_string(data.get('title', ''), max_length=200),
         'text': sanitize_string(data.get('text', ''), max_length=500000, allow_newlines=True),
-        'images': data.get('images', []),
+        'images': images,
         'extraction_method': data.get('extraction_method', 'generic'),
         'page_hint': data.get('page_hint', page_count),
+        'page_sequence': page_sequence,
     }
 
-    pages_key = f"capture:session:{session_id}:pages"
-    _app_mod.redis_client.rpush(pages_key, json.dumps(page_data))
-    _app_mod.redis_client.expire(pages_key, _app_mod.app_settings.capture_session_ttl)
-
+    needs_ocr = (_is_true(session_meta.get('force_ocr'))
+                 or _is_true(session_meta.get('needs_ocr'))
+                 or _needs_ocr(page_data['text'], images))
     new_count = page_count + 1
-    _app_mod.redis_client.hset(session_key, 'page_count', str(new_count))
+    session_update = {'page_count': str(new_count)}
+    if needs_ocr:
+        session_update['needs_ocr'] = 'true'
 
-    force_ocr = session_meta.get('force_ocr', 'false').lower() == 'true'
-    if force_ocr:
-        next_batch_start = int(session_meta.get('next_batch_start', 0))
-        if new_count - next_batch_start >= _app_mod.app_settings.capture_batch_size:
-            job_id = session_meta.get('job_id')
-            batch_index = int(session_meta.get('batches_queued', 0))
-            page_end = new_count
-            batch_key = f"capture:batch:{session_id}:{batch_index}"
-            _app_mod.redis_client.hset(batch_key, mapping={
-                'status': 'queued',
-                'page_start': str(next_batch_start),
-                'page_end': str(page_end),
-            })
-            _app_mod.redis_client.expire(batch_key, _app_mod.app_settings.capture_session_ttl)
-            _app_mod.redis_client.hset(session_key, mapping={
-                'batches_queued': str(batch_index + 1),
-                'next_batch_start': str(page_end),
-            })
-            _app_mod.celery.send_task(
-                'tasks.process_capture_batch',
-                args=[session_id, job_id, batch_index, next_batch_start, page_end],
-                queue='default',
-            )
+    # All or nothing: marking a page seen without storing it would make the client's
+    # retry look like a duplicate, and the page would be gone.
+    pipe = r.pipeline(transaction=True)
+    pipe.rpush(pages_key, json.dumps(page_data))
+    pipe.expire(pages_key, ttl)
+    pipe.hset(session_key, mapping=session_update)
+    if page_sequence is not None:
+        pipe.sadd(seen_key, str(page_sequence))
+        pipe.expire(seen_key, ttl)
+    pipe.execute()
+
+    pending = new_count - int(session_meta.get('next_batch_start', 0))
+    if needs_ocr and pending >= _app_mod.app_settings.capture_batch_size:
+        _queue_next_batch(session_id, session_meta, new_count)
 
     return jsonify({'status': 'accepted', 'page_count': new_count}), 200
 
@@ -180,33 +274,18 @@ def capture_upload_image(session_id):
     alt = request.form.get('alt', '')
     is_screenshot = request.form.get('is_screenshot', 'false').lower() == 'true'
 
-    # Store image to session's image directory (realpath boundary check)
-    base_upload = os.path.realpath(_app_mod.app_settings.upload_folder)
-    upload_dir = os.path.realpath(os.path.join(_app_mod.app_settings.upload_folder, session_id, 'images'))
-    if not upload_dir.startswith(base_upload + os.sep):
-        return jsonify({'error': 'Invalid upload path'}), 400
-    os.makedirs(upload_dir, exist_ok=True)
+    job_id = session_meta.get('job_id')
+    if not job_id:
+        return jsonify({'error': 'Session missing job_id — please start a new session'}), 500
 
-    # Use a deterministic filename based on content hash
-    import hashlib
+    # Content-addressed, so re-sending an image is harmless. Stored under the job, where
+    # the worker reads it (worker/tasks/capture.py::_image_bytes) and cleanup finds it.
     content = image_file.read()
-    content_hash = hashlib.sha256(content).hexdigest()[:16]
-    ext = os.path.splitext(image_file.filename)[1] or '.jpg'
-    # Sanitize extension to prevent path traversal
-    ext = '.' + re.sub(r'[^a-zA-Z0-9]', '', ext.lstrip('.'))
-    if not ext or ext == '.':
-        ext = '.jpg'
-    safe_filename = f"{content_hash}{ext}"
-    filepath = os.path.realpath(os.path.join(upload_dir, safe_filename))
-    if not filepath.startswith(upload_dir + os.sep):
-        return jsonify({'error': 'Invalid file path'}), 400
-
-    if not os.path.exists(filepath):
-        with open(filepath, 'wb') as f:
-            f.write(content)
+    ext = re.sub(r'[^a-zA-Z0-9]', '', os.path.splitext(image_file.filename or '')[1])[:8] or 'jpg'
+    image_ref = f"images/{hashlib.sha256(content).hexdigest()[:16]}.{ext}"
+    _app_mod.storage.save_file(job_id, image_ref, content, folder='upload')
 
     # Store image reference in Redis for assembly
-    image_ref = f"images/{safe_filename}"
     images_key = f"capture:session:{session_id}:image_refs"
     image_meta = json.dumps({
         'ref': image_ref,
@@ -225,13 +304,23 @@ def capture_upload_image(session_id):
 @_app_mod.limiter.limit("200 per hour")
 @require_valid_uuid('session_id')
 def capture_finish_session(session_id):
-    """Finalize a session and queue assembly into a document."""
+    """Finalize a session and queue assembly into a document.
 
+    Also accepts a session whose assembly failed: the pages are kept until a document
+    exists, so finishing again retries without capturing anything twice.
+    """
+    with _session_lock(session_id):
+        return _finish_session(session_id)
+
+
+def _finish_session(session_id):
+    r = _app_mod.redis_client
     session_key = f"capture:session:{session_id}"
-    session_meta = _app_mod.redis_client.hgetall(session_key)
+    session_meta = r.hgetall(session_key)
     if not session_meta:
         return jsonify({'error': 'Session not found or expired'}), 404
-    if session_meta.get('status') != 'active':
+    retrying = session_meta.get('status') == 'failed'
+    if session_meta.get('status') != 'active' and not retrying:
         return jsonify({'error': 'Session already finished'}), 409
 
     page_count = int(session_meta.get('page_count', 0))
@@ -242,28 +331,21 @@ def capture_finish_session(session_id):
     if not job_id:
         return jsonify({'error': 'Session missing job_id — please start a new session'}), 500
 
-    force_ocr = session_meta.get('force_ocr', 'false').lower() == 'true'
-    next_batch_start = int(session_meta.get('next_batch_start', 0))
-    if force_ocr and next_batch_start < page_count:
-        batch_index = int(session_meta.get('batches_queued', 0))
-        batch_key = f"capture:batch:{session_id}:{batch_index}"
-        _app_mod.redis_client.hset(batch_key, mapping={
-            'status': 'queued',
-            'page_start': str(next_batch_start),
-            'page_end': str(page_count),
-        })
-        _app_mod.redis_client.expire(batch_key, _app_mod.app_settings.capture_session_ttl)
-        _app_mod.redis_client.hset(session_key, mapping={
-            'batches_queued': str(batch_index + 1),
-            'next_batch_start': str(page_count),
-        })
-        _app_mod.celery.send_task(
-            'tasks.process_capture_batch',
-            args=[session_id, job_id, batch_index, next_batch_start, page_count],
-            queue='default',
-        )
+    if retrying:
+        r.hdel(f"job:{job_id}", 'error', 'completed_at', 'started_at', 'batch_warnings')
+        r.expire(f"job:{job_id}", _app_mod.app_settings.capture_session_ttl)
+        _app_mod.update_job_metadata(job_id, {'status': 'PROCESSING', 'progress': '0'})
+        for index in range(int(session_meta.get('batches_queued', 0))):
+            batch = r.hgetall(f"capture:batch:{session_id}:{index}")
+            if batch.get('status') == 'failed':
+                _send_batch(session_id, session_meta, index,
+                            int(batch['page_start']), int(batch['page_end']))
 
-    _app_mod.redis_client.hset(session_key, 'status', 'assembling')
+    needs_ocr = _is_true(session_meta.get('force_ocr')) or _is_true(session_meta.get('needs_ocr'))
+    if needs_ocr and int(session_meta.get('next_batch_start', 0)) < page_count:
+        _queue_next_batch(session_id, session_meta, page_count)
+
+    r.hset(session_key, 'status', 'assembling')
 
     _app_mod.celery.send_task(
         'tasks.assemble_capture_session',
@@ -280,9 +362,14 @@ def capture_finish_session(session_id):
 
 @capture_bp.route('/api/v1/capture/sessions/<session_id>/status', methods=['GET'])
 @_app_mod.csrf.exempt
+@_app_mod.limiter.limit("3600 per hour")
 @require_valid_uuid('session_id')
 def capture_session_status(session_id):
-    """Poll the status of a capture session."""
+    """Poll a capture session and the job assembling it.
+
+    The extension's only status source: /api/v1/status is outside the capture CORS rule
+    and /api/v1/download needs an API key the extension does not have.
+    """
 
     session_key = f"capture:session:{session_id}"
     session_meta = _app_mod.redis_client.hgetall(session_key)
@@ -295,11 +382,23 @@ def capture_session_status(session_id):
         'page_count': int(session_meta.get('page_count', 0)),
         'title': session_meta.get('title', ''),
         'to_format': session_meta.get('to_format', 'markdown'),
+        'batches_queued': int(session_meta.get('batches_queued', 0)),
+        'batches_done': int(session_meta.get('batches_done', 0)),
     }
 
     job_id = session_meta.get('job_id')
     if job_id:
         response['job_id'] = job_id
         response['status_url'] = f'/api/v1/status/{job_id}'
+        job = _app_mod.get_job_metadata(job_id) or {}
+        # 'expired' once retention has removed the job, so a client stops waiting for it.
+        response['job_status'] = job.get('status', 'expired').lower()
+        response['progress'] = int(job.get('progress', 0))
+        if job.get('status') == 'FAILURE' and job.get('error'):
+            response['error'] = job['error']
+        if job.get('batch_warnings'):
+            response['batch_warnings'] = job['batch_warnings']
+        if job.get('status') == 'SUCCESS':
+            response['download_url'] = capture_download_url(job_id, job)
 
     return jsonify(response), 200

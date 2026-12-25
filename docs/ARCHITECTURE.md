@@ -114,7 +114,7 @@ flowchart LR
 | Contract | Definition |
 |----------|------------|
 | Celery task signatures | `tasks.convert_document`, `tasks.convert_with_marker`, `tasks.convert_with_marker_slm`, `tasks.convert_with_hybrid`, `tasks.convert_with_ocr`, `tasks.process_capture_batch`, `tasks.assemble_capture_session`, `tasks.extract_slm_metadata`, maintenance tasks (15 in total, §2.2) |
-| Queue routing | Marker/SLM/hybrid → `gpu` queue (`worker`); Pandoc and Tesseract OCR (`pdf_ocr`) < 5 MB → `high_priority`, ≥ 5 MB → `default`; capture and maintenance → `default` (`worker-light`) |
+| Queue routing | Marker/SLM/hybrid → `gpu` queue (`worker`); Pandoc and Tesseract OCR (`pdf_ocr`) < 5 MB → `high_priority`, ≥ 5 MB → `default`; capture OCR batches → `gpu` when Surya is supported and enabled, else `default` with Tesseract; capture assembly and maintenance → `default` (`worker-light`) |
 | Redis key schema | `job:{uuid}` (hash), `capture:session:{uuid}`, `jobs:active`, `workers:status`, `dlq:tasks` |
 | Worker→MCP | HTTP POST `http://mcp-server:8080/execute`, `Authorization: Bearer ${MCP_SECRET}` |
 | Worker→inference server | Marker v2 thin client → `SURYA_INFERENCE_URL=http://surya-vlm:8000/v1` (the `/v1` suffix is load-bearing: surya uses it verbatim as the OpenAI base URL and strips it for the `/health` probe), `SURYA_INFERENCE_AUTOSTART=false`; server exposes internal port 8000 with `/health` |
@@ -222,12 +222,13 @@ sequenceDiagram
     E->>W: POST /capture/sessions → session_id
     loop pages (≤500, batches of 50)
         E->>W: POST /sessions/{id}/pages (html + screenshot b64)
-        W->>R: LPUSH session pages
+        W->>R: RPUSH session page (MULTI, under a per-session lock)
         R->>K: process_capture_batch (per 50 pages)
-        K->>K: screenshots → PDF (PIL) → Marker force_ocr
+        K->>K: screenshots → Marker (gpu lane) or Tesseract (light lane)
     end
     E->>W: POST /sessions/{id}/finish
     W->>R: enqueue assemble_capture_session
+    K->>K: re-queue itself every 10 s until batches settle
     K->>K: merge batch markdown + images + YAML front matter
     K->>R: status=completed (progress 75%→100%)
 ```
@@ -281,7 +282,7 @@ Namespace, registry secret, Redis StatefulSet, web Deployment (2 replicas + HPA 
 | Marker PDF→Markdown | ✅ | ❌ |
 | Scanned PDF (OCR) | ✅ (Marker; Surya loaded on demand) | Tesseract — the `cpu_only` path (`OCR_MODE=cpu_only`); Marker is not offered |
 | SLM metadata | ✅ (GPU layers) | ✅ (slower) |
-| Capture assembly (OCR path) | ✅ | ❌ degraded |
+| Capture assembly (OCR path) | ✅ Marker | ✅ Tesseract |
 
 ---
 

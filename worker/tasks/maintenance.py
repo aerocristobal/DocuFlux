@@ -37,6 +37,10 @@ def _get_directory_size(path):
     return total_size
 
 
+# How long a failed capture can be retried. Matches FAILED_JOB_TTL in tasks/capture.py.
+CAPTURE_FAILURE_RETENTION = 3600
+
+
 def _job_retention_decision(
     job_id, meta, now, upload_dir, output_dir,
     retention_failure, retention_downloaded, retention_no_download, retention_orphan,
@@ -59,6 +63,10 @@ def _job_retention_decision(
             # Use completed_at if available, fall back to created_at for
             # jobs that failed before the worker could set completed_at
             ref = completed_at or created_at
+            if meta.get('from') == 'capture':
+                # Finishing the session again retries from these files, and re-capturing
+                # a book is far more work than re-uploading a document.
+                retention_failure = max(retention_failure, CAPTURE_FAILURE_RETENTION)
             if ref and now > ref + retention_failure:
                 should_delete, reason, priority = True, "Failed job expired (5m)", 10
         elif status == 'SUCCESS':
