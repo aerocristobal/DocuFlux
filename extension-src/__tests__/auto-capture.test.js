@@ -63,7 +63,8 @@ beforeEach(async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   globalThis.createImageBitmap = async dataUrl => ({ width: 32, height: 4, shade: Number(dataUrl.split(',')[1]) * 40, close() {} });
   globalThis.OffscreenCanvas = class {
-    constructor(w, h) { this.size = w * h * 4; }
+    constructor(w, h) { Object.assign(this, { width: w, height: h, size: w * h * 4 }); }
+    async convertToBlob() { return new Blob(['small'], { type: 'image/jpeg' }); }
     getContext() {
       return { drawImage: b => { this.shade = b.shade; }, getImageData: () => ({ data: new Uint8Array(this.size).fill(this.shade) }) };
     }
@@ -219,6 +220,29 @@ describe('auto-capture', () => {
     expect(texts()).toEqual(pagesTo(12));
   });
 
+  it('does not save again a page just captured by hand', async () => {
+    for (const canvas of [false, true]) {
+      await ext.send('CLEAR_SESSION');
+      server.pages.length = 0;
+      await ext.start();
+      showSite({ count: 3, sameUrl: canvas, canvas });
+      await ext.send('CAPTURE_TAB', { tabId: TAB });
+      await begin({ method: canvas ? 'key-right' : 'next-link' });
+      await ended('done');
+      expect(server.pages).toHaveLength(3);
+    }
+  });
+
+  it('captures the page again if it was removed', async () => {
+    showSite({ count: 1 });
+    await ext.send('CAPTURE_TAB', { tabId: TAB });
+    const [{ sequence }] = (await ext.session()).recent;
+    await ext.send('REMOVE_PAGE', { sequence });
+    await begin({ maxPages: 1 });
+    await ended('done');
+    expect(texts()).toEqual(['page 1']);
+  });
+
   it('keeps going while the server is down', async () => {
     showSite({ count: 5 });
     server.down = true;
@@ -284,6 +308,32 @@ describe('auto-capture', () => {
     const { autoSettingsFor } = require('../site-profiles.js');
     expect(autoSettingsFor('https://docs.test/x', siteSettings)).toMatchObject({ method: 'selector', selector: '#go', delayMs: 500 });
     expect(autoSettingsFor('https://read.amazon.co.uk/x', siteSettings).method).toBe('key-right');
+  });
+});
+
+describe('without the popup', () => {
+  const press = command => chrome.commands.onCommand.emit(command, { id: TAB, url: 'https://docs.test/1' });
+
+  it('captures from the keyboard, starting a document named after the page', async () => {
+    await ext.send('CLEAR_SESSION');
+    await chrome.storage.local.set({ preferences: { toFormat: 'epub3', forceOcr: false } });
+    showSite();
+    press('capture-page');
+    await settled(() => expect(server.pages).toHaveLength(1));
+    expect(await ext.session()).toMatchObject({ title: 'T', toFormat: 'epub3', pageCount: 1 });
+  });
+
+  it('starts and stops auto-capture where access was already given', async () => {
+    showSite({ count: 400 });
+    const notified = vi.spyOn(chrome.notifications, 'create');
+    press('toggle-auto');
+    await settled(() => expect(notified).toHaveBeenCalled());
+    expect(await auto()).toBeUndefined();
+    vi.spyOn(chrome.permissions, 'contains').mockResolvedValue(true);
+    press('toggle-auto');
+    await settled(async () => expect((await auto())?.state).toBe('running'));
+    press('toggle-auto');
+    await settled(async () => expect((await auto()).state).toBe('stopped'));
   });
 });
 

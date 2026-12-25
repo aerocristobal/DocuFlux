@@ -70,6 +70,8 @@ const chrome = {
   permissions: { contains: async () => false, onAdded: event() },
   notifications: { create: async () => {} },
   action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
+  commands: { onCommand: event() },
+  contextMenus: { onClicked: event(), removeAll: async () => {}, create() {} },
   scripting: { executeScript: async () => [{}] },
 };
 

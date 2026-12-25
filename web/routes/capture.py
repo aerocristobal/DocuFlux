@@ -253,6 +253,48 @@ def _add_page(session_id, data, images, page_sequence):
     return jsonify({'status': 'accepted', 'page_count': new_count}), 200
 
 
+@capture_bp.route('/api/v1/capture/sessions/<session_id>/pages/<int:page_sequence>', methods=['DELETE'])
+@_app_mod.csrf.exempt
+@_app_mod.limiter.limit("1000 per hour")
+@require_valid_uuid('session_id')
+def capture_remove_page(session_id, page_sequence):
+    """Remove a captured page, unless it has already been sent for OCR."""
+    with _session_lock(session_id):
+        return _remove_page(session_id, page_sequence)
+
+
+def _remove_page(session_id, page_sequence):
+    r = _app_mod.redis_client
+    session_key = f"capture:session:{session_id}"
+    pages_key = f"{session_key}:pages"
+    seen_key = f"{session_key}:seen_pages"
+
+    session_meta = r.hgetall(session_key)
+    if not session_meta:
+        return jsonify({'error': 'Session not found or expired'}), 404
+    if session_meta.get('status') != 'active':
+        return jsonify({'error': 'Session is not active'}), 409
+
+    page_count = int(session_meta.get('page_count', 0))
+    # Batches refer to pages by position, so only those after the last batch can move.
+    batched = int(session_meta.get('next_batch_start', 0))
+    found = next(((i, raw) for i, raw in enumerate(r.lrange(pages_key, 0, -1))
+                  if json.loads(raw).get('page_sequence') == page_sequence), None)
+    if found and found[0] < batched:
+        return jsonify({'error': 'This page is already being read and can no longer be removed'}), 409
+
+    # The sequence stays marked as seen: a delayed copy of the page must not bring it back.
+    pipe = r.pipeline(transaction=True)
+    pipe.sadd(seen_key, str(page_sequence))
+    pipe.expire(seen_key, _app_mod.app_settings.capture_session_ttl)
+    if found:
+        page_count -= 1
+        pipe.lrem(pages_key, -1, found[1])
+        pipe.hset(session_key, 'page_count', str(page_count))
+    pipe.execute()
+    return jsonify({'status': 'removed' if found else 'absent', 'page_count': page_count}), 200
+
+
 @capture_bp.route('/api/v1/capture/sessions/<session_id>/images', methods=['POST'])
 @_app_mod.csrf.exempt
 @_app_mod.limiter.limit("2000 per hour")

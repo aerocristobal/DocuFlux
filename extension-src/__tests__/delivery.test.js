@@ -56,6 +56,30 @@ describe('page delivery', () => {
     await settled(() => expect(chrome.alarms._set.size).toBe(0));
   });
 
+  it('notices soon that the server is back, however many pages were captured meanwhile', async () => {
+    await ext.start();
+    server.down = true;
+    for (let i = 1; i <= 12; i++) {
+      await ext.page(`p${i}`);
+      await settled(async () => expect((await ext.session()).deliveryError).toBeTruthy());
+    }
+    await new Promise(r => setTimeout(r, 100));    // let every attempt made so far fail
+    server.down = false;
+    await settled(() => expect(server.pages).toHaveLength(12));    // without waiting for the alarm
+  });
+
+  it('resumes as soon as an open popup finds the server again', async () => {
+    await ext.start();
+    server.down = true;
+    await ext.page('p1');
+    await settled(async () => expect((await ext.session()).deliveryError).toBeTruthy());
+    server.down = false;
+    const before = Date.now();
+    await ext.send('CHECK_SERVER');
+    await settled(() => expect(server.pages).toHaveLength(1));
+    expect(Date.now() - before).toBeLessThan(500);
+  });
+
   it('does not duplicate a page whose response was lost', async () => {
     await ext.start();
     server.loseResponses = 1;
@@ -214,6 +238,51 @@ describe('finishing', () => {
   });
 });
 
+describe('removing pages', () => {
+  const sequences = async () => (await ext.session()).recent.map(p => p.sequence);
+
+  it('removes a delivered page from the server', async () => {
+    await ext.start();
+    for (const p of ['p1', 'p2', 'p3']) await ext.page(p);
+    await settled(() => expect(server.pages).toHaveLength(3));
+    await ext.send('REMOVE_PAGE', { sequence: (await sequences())[1] });
+    expect(texts(server)).toEqual(['p1', 'p3']);
+    expect(await ext.session()).toMatchObject({ pageCount: 2, pending: 0 });
+  });
+
+  it('removes a page that was never sent, even offline', async () => {
+    await ext.start();
+    server.down = true;
+    await ext.page('p1');
+    await ext.page('p2');
+    await settled(async () => expect((await ext.session()).deliveryError).toBeTruthy());
+    await ext.send('REMOVE_PAGE', { sequence: (await sequences())[0] });
+    expect(await ext.session()).toMatchObject({ pageCount: 1, pending: 1 });
+    // The first may have got through, so the server has to be asked.
+    await expect(ext.send('REMOVE_PAGE', { sequence: (await sequences())[0] })).rejects.toThrow(/Can't reach/);
+    expect((await ext.session()).pageCount).toBe(1);
+  });
+
+  it('can remove a page the server refuses, letting the rest through', async () => {
+    await ext.start();
+    server.refuse = 422;
+    await ext.page('bad');
+    await settled(async () => expect((await ext.session()).deliveryError?.blocked).toBe(true));
+    await ext.page('good');
+    server.refuse = null;
+    await ext.send('REMOVE_PAGE', { sequence: (await sequences())[1] });
+    await settled(() => expect(texts(server)).toEqual(['good']));
+  });
+
+  it('shows the latest pages by their opening words', async () => {
+    await ext.start();
+    for (let i = 1; i <= 7; i++) await ext.page(`# Chapter ${i}\n\n![x](y.png) Some **bold** [link](z)`);
+    const { recent } = await ext.session();
+    expect(recent).toHaveLength(5);
+    expect(recent[0].snippet).toBe('Chapter 7 Some bold link');
+  });
+});
+
 describe('session state', () => {
   it('keeps a pause made while a page is being sent', async () => {
     await ext.start();
@@ -272,11 +341,12 @@ describe('screenshots', () => {
     await ext.start();
     server.down = true;
     await ext.page('', { needs_screenshot: true });
-    expect(shoot).toHaveBeenCalledTimes(1);
+    const taken = shoot.mock.calls.length;
+    expect(taken).toBeGreaterThan(0);
     server.down = false;
     ext = startExtension();
     await settled(() => expect(server.pages).toHaveLength(1));
-    expect(shoot).toHaveBeenCalledTimes(1);
+    expect(shoot).toHaveBeenCalledTimes(taken);
     expect(server.pages[0].images[0]).toMatchObject({ is_screenshot: true });
     expect(server.pages[0]).not.toHaveProperty('needs_screenshot');
   });

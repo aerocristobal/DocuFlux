@@ -409,6 +409,10 @@
     }
     if (message.type === 'DESCRIBE_PAGE') sendResponse(describePage());
     if (message.type === 'TURN_PAGE') sendResponse(turnPage(message));
+    if (message.type === 'FIND_NEXT') {
+      const next = findNext();
+      sendResponse({ label: next && !isDisabled(next) ? labels(next)[0]?.slice(0, 60) || 'Next' : null });
+    }
     if (message.type === 'PICK_NEXT_BUTTON') { pickNextButton(); sendResponse({ ok: true }); }
   });
 

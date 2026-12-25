@@ -369,3 +369,62 @@ def test_failed_capture_files_survive_long_enough_to_retry():
     args = (now, '/x', '/y', 300, 600, 3600, 3600, False)
     assert tasks._job_retention_decision('j', meta, *args)[0] is False
     assert tasks._job_retention_decision('j', {**meta, 'from': 'pdf'}, *args)[0] is True
+
+
+# ── removing a page ───────────────────────────────────────────────────────────
+
+LONG = ' and enough other words to count as a page of ordinary text.'
+
+
+def remove(stack, sid, sequence):
+    return stack.client.delete(f'/api/v1/capture/sessions/{sid}/pages/{sequence}')
+
+
+def test_removed_page_is_left_out_of_the_document(stack):
+    sid, job = start(stack)
+    for n in (4, 5, 6):
+        add(stack, sid, page_sequence=n, text=f'Page {n}' + LONG)
+    resp = remove(stack, sid, 5)
+    assert (resp.status_code, resp.get_json()) == (200, {'status': 'removed', 'page_count': 2})
+    finish(stack, sid)
+    work(stack)
+    text = output(stack, job)
+    assert 'Page 4' in text and 'Page 6' in text and 'Page 5' not in text
+
+
+def test_removing_a_page_twice_or_before_it_arrives_is_harmless(stack):
+    """A page whose delivery is still in doubt must not turn up after being removed."""
+    sid, _ = start(stack)
+    add(stack, sid, page_sequence=1, text='Page 1' + LONG)
+    assert remove(stack, sid, 2).get_json() == {'status': 'absent', 'page_count': 1}
+    assert add(stack, sid, page_sequence=2, text='Page 2' + LONG).get_json()['status'] == 'duplicate'
+    assert remove(stack, sid, 1).get_json()['page_count'] == 0
+    assert remove(stack, sid, 1).get_json() == {'status': 'absent', 'page_count': 0}
+
+
+def test_page_already_sent_for_ocr_cannot_be_removed(stack, monkeypatch, tesseract):
+    monkeypatch.setattr(web_app.app_settings, 'capture_batch_size', 2)
+    sid, job = start(stack)
+    for n in (1, 2, 3):
+        add(stack, sid, page_sequence=n, text='', images=[SHOT])
+    assert remove(stack, sid, 2).status_code == 409
+    assert remove(stack, sid, 3).status_code == 200
+    finish(stack, sid)
+    work(stack)
+    assert output(stack, job).count('ocr text') == 2
+
+
+def test_page_cannot_be_removed_after_finishing(stack):
+    sid, _ = start(stack)
+    add(stack, sid, page_sequence=1, text='Page 1' + LONG)
+    finish(stack, sid)
+    assert remove(stack, sid, 1).status_code == 409
+
+
+def test_extension_may_send_delete_requests(stack):
+    resp = stack.client.options(
+        '/api/v1/capture/sessions/x/pages/1',
+        headers={'Origin': 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+                 'Access-Control-Request-Method': 'DELETE',
+                 'Access-Control-Request-Headers': 'X-Client-ID'})
+    assert 'DELETE' in resp.headers.get('Access-Control-Allow-Methods', '')

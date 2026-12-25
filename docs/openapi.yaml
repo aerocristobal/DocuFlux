@@ -853,6 +853,27 @@ paths:
         '404': {description: Session not found or expired}
         '409': {description: Session already finished}
 
+  /api/v1/capture/sessions/{session_id}/pages/{page_sequence}:
+    delete:
+      summary: Remove a captured page
+      security: []
+      tags: [Capture]
+      parameters:
+        - {$ref: '#/components/parameters/SessionIdPath'}
+        - {in: path, name: page_sequence, required: true, schema: {type: integer}}
+      responses:
+        '200':
+          description: Page removed, or was not there
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [removed, absent]}
+                  page_count: {type: integer}
+        '404': {description: Session not found}
+        '409': {description: Session not active or page already being read}
+
   /api/v1/capture/sessions/{session_id}/images:
     post:
       summary: Upload capture image

@@ -134,6 +134,11 @@ def _submit_page(bdd_client, ctx):
     )
 
 
+@when('I remove a page from it')
+def _remove_page(bdd_client, ctx):
+    ctx['response'] = bdd_client.delete(f"/api/v1/capture/sessions/{ctx['session_id']}/pages/1")
+
+
 @when(parsers.parse('I submit page {sequence:d} again'))
 def _submit_dup(bdd_client, ctx, sequence):
     ctx['response'] = bdd_client.post(
