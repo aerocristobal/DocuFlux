@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 
 require('./helpers/chrome-mock');
 
-const { base64SizeKB } = require('../background.js');
+const { base64SizeKB } = require('../delivery.js');
 
 describe('base64SizeKB', () => {
   it('calculates size correctly for a data URL', () => {

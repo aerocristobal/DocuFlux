@@ -6,10 +6,8 @@
 
 // ─── State ───────────────────────────────────────────────────────────────────
 
-let autoModeActive = false;
-let pollInterval = null;
-let activeSocket = null;
-const SOCKET_CONNECT_TIMEOUT_MS = 5000;
+const ASSEMBLY_POLL_MS = 2000;
+let pollTimer = null;
 
 // ─── DOM References ───────────────────────────────────────────────────────────
 
@@ -28,7 +26,6 @@ const els = {
   autoSettings: $('auto-settings'),
   nextMethod: $('next-method'),
   nextSelector: $('next-selector'),
-  pageTurnDelay: $('page-turn-delay'),
   maxPages: $('max-pages'),
   pauseBtn: $('pause-btn'),
   endBtn: $('end-btn'),
@@ -44,6 +41,8 @@ const els = {
   progressDetail: $('progress-detail'),
   downloadLink: $('download-link'),
   newCaptureBtn: $('new-capture-btn'),
+  retryBtn: $('retry-btn'),
+  skipWaitingBtn: $('skip-waiting-btn'),
   cancelAssemblyBtn: $('cancel-assembly-btn'),
   statusMsg: $('status-msg'),
   serverStatusDot: $('server-status-dot'),
@@ -112,11 +111,11 @@ function updateToggleChip(section) {
   }
 }
 
-function showStatus(msg, type = 'info') {
+function showStatus(msg, type = 'info', keep = false) {
   els.statusMsg.textContent = msg;
   els.statusMsg.className = `status-msg status-${type}`;
   clearTimeout(showStatus._timer);
-  showStatus._timer = setTimeout(() => els.statusMsg.classList.add('hidden'), 4000);
+  if (!keep) showStatus._timer = setTimeout(() => els.statusMsg.classList.add('hidden'), 4000);
 }
 
 function setProgress(pct, detail = '') {
@@ -155,47 +154,12 @@ function getActiveTab() {
   });
 }
 
-async function sendToContent(type, data = {}, _retried = false) {
-  const tab = await getActiveTab();
-
-  // Always inject content scripts first — they are no longer statically declared
-  // for all URLs.  The re-injection guard in content.js prevents double-init.
-  if (!_retried) {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        files: ['purify.min.js', 'content.js'],
-      });
-    } catch (e) {
-      console.warn('[DocuFlux] Content script injection failed:', e.message);
-    }
-  }
-
-  try {
-    return await new Promise((resolve, reject) => {
-      chrome.tabs.sendMessage(tab.id, { type, ...data }, response => {
-        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-        if (response?.error) return reject(new Error(response.error));
-        resolve(response);
-      });
-    });
-  } catch (e) {
-    // Retry once if content script didn't initialize in time
-    if (!_retried && e.message.includes('Receiving end does not exist')) {
-      await new Promise(r => setTimeout(r, 300));
-      return sendToContent(type, data, true);
-    }
-    throw e;
-  }
-}
-
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
 function saveAutoCaptureSettings() {
   const settings = {
     nextMethod: els.nextMethod.value,
     nextSelector: els.nextSelector.value,
-    pageTurnDelay: els.pageTurnDelay.value,
     maxPages: els.maxPages.value,
   };
   return new Promise(resolve => chrome.storage.local.set({ autoCaptureSettings: settings }, resolve));
@@ -208,7 +172,6 @@ function restoreAutoCaptureSettings() {
       if (!s) return resolve();
       if (s.nextMethod) els.nextMethod.value = s.nextMethod;
       if (s.nextSelector) els.nextSelector.value = s.nextSelector;
-      if (s.pageTurnDelay) els.pageTurnDelay.value = s.pageTurnDelay;
       if (s.maxPages) els.maxPages.value = s.maxPages;
       resolve();
     });
@@ -253,7 +216,7 @@ async function detectSiteRecommendations(tabUrl) {
         showStatus('Percipio detected: Passive mode (or use Playwright CDP for auto-capture)', 'info');
       }
     }
-  } catch (e) {}
+  } catch { /* not a web page */ }
 }
 
 /**
@@ -296,66 +259,74 @@ async function init() {
   await detectSiteRecommendations(tab?.url);
   await restoreAutoCaptureSettings();
 
-  const session = await bg('GET_SESSION');
-  if (!session) {
-    showSection('no-session-section');
-  } else if (session.status === 'active') {
-    showActiveSection(session);
-    checkServerPageCount(session);
+  render(await bg('GET_SESSION'));
+}
+
+// ─── Rendering ────────────────────────────────────────────────────────────────
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Draw the popup from the session the background holds; nothing here keeps its own copy. */
+function render(session) {
+  clearTimeout(pollTimer);
+  if (!session) return showSection('no-session-section');
+
+  const waiting = session.pending ? ` \u00B7 ${session.pending} waiting` : '';
+  const count = plural(session.pageCount, 'page') + waiting;
+
+  if (session.status === 'active') {
+    showSection('active-section');
+    els.sessionTitleDisplay.textContent = session.title;
+    els.pageCount.textContent = count;
+    els.toggleAutoBtn.textContent = session.autoTabId ? '\u25A0 Stop auto' : '\u25B6 Auto';
   } else if (session.status === 'paused') {
-    showPausedSection(session);
-    checkServerPageCount(session);
-  } else if (session.status === 'assembling' && session.jobId) {
-    showSection('progress-section');
-    startWatching(session.jobId);
+    showSection('paused-section');
+    els.pausedTitleDisplay.textContent = session.title;
+    els.pausedPageCount.textContent = count;
+  } else if (session.status === 'done') {
+    els.downloadLink.href = session.downloadUrl;
+    showSection('result-section');
+    if (session.warning) showStatus(session.warning, 'error', true);
+    return;
   } else {
-    showSection('no-session-section');
+    renderFinishing(session);
+  }
+  if (session.deliveryError) {
+    showStatus(session.deliveryError.blocked
+      ? `The server refused a page: ${session.deliveryError.message}`
+      : `${session.deliveryError.message}. Pages are saved here and will be sent when it responds.`,
+    'error', true);
   }
 }
 
-/**
- * Reconcile local page count with server page count.
- * If pages were lost (e.g. service worker killed mid-submit), warn the user.
- * Also triggers outbox drain in background.
- */
-async function checkServerPageCount(session) {
-  try {
-    const serverStatus = await bg('GET_SESSION_SERVER_STATUS');
-    if (!serverStatus) return;
-    const serverCount = serverStatus.page_count || 0;
-    const localCount = session.pageCount || 0;
-    if (localCount > serverCount) {
-      const diff = localCount - serverCount;
-      showStatus(`Syncing ${diff} page(s) not yet on server...`, 'info');
-    }
-  } catch (e) {
-    // Non-critical — silently ignore
+/** Everything from pressing End to having a document: finishing, assembling, failed. */
+function renderFinishing(session) {
+  showSection('progress-section');
+  const failed = session.status === 'failed';
+  const blocked = !!session.deliveryError?.blocked;
+  els.retryBtn.classList.toggle('hidden', !failed && !session.deliveryError);
+  els.skipWaitingBtn.classList.toggle('hidden', !(blocked && session.pending));
+  els.skipWaitingBtn.textContent = `Finish without ${plural(session.pending, 'unsent page')}`;
+
+  if (failed) {
+    els.progressLabel.textContent = 'The document could not be created';
+    setProgress(0, session.error);
+  } else if (session.status === 'finishing') {
+    els.progressLabel.textContent = session.pending
+      ? `Sending ${plural(session.pending, 'remaining page')}...` : 'Finishing...';
+    setProgress(0);
+  } else {
+    els.progressLabel.textContent = 'Assembling document...';
+    setProgress(session.progress || 0, session.progressError || '');
+    pollTimer = setTimeout(async () => {
+      render(await bg('REFRESH_ASSEMBLY').catch(e => ({ ...session, progressError: e.message })));
+    }, ASSEMBLY_POLL_MS);
   }
 }
 
-function showActiveSection(session) {
-  showSection('active-section');
-  els.sessionTitleDisplay.textContent = session.title;
-  els.pageCount.textContent = `${session.pageCount} page${session.pageCount !== 1 ? 's' : ''}`;
-  // Show batch progress if a job_id is available (force_ocr sessions)
-  if (session.jobId) {
-    bg('POLL_STATUS').then(status => {
-      const batchesQueued = parseInt(status.batches_queued, 10) || 0;
-      const batchesDone = parseInt(status.batches_done, 10) || 0;
-      if (batchesQueued > 0) {
-        const batchPct = Math.round((batchesDone / batchesQueued) * 75);
-        els.progressFill.style.width = `${batchPct}%`;
-        els.progressLabel.textContent = `Batch ${batchesDone}/${batchesQueued} processed`;
-      }
-    }).catch(() => {});
-  }
-}
-
-function showPausedSection(session) {
-  showSection('paused-section');
-  els.pausedTitleDisplay.textContent = session.title;
-  els.pausedPageCount.textContent = `${session.pageCount} page${session.pageCount !== 1 ? 's' : ''}`;
-}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.activeSession) render(changes.activeSession.newValue);
+});
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
@@ -382,7 +353,7 @@ els.saveConfig.addEventListener('click', async () => {
 
     // Non-blocking health check
     try {
-      const resp = await fetch(raw.replace(/\/$/, '') + '/healthz');
+      const resp = await fetch(raw.replace(/\/$/, '') + '/api/v1/capture/health');
       if (!resp.ok) showStatus('Server URL saved (health check returned non-OK)', 'info');
     } catch {
       showStatus('Server URL saved (could not reach server)', 'info');
@@ -399,8 +370,7 @@ els.startCaptureBtn.addEventListener('click', async () => {
     const toFormat = els.targetFormat.value;
     const tab = await getActiveTab().catch(() => null);
     const sourceUrl = tab?.url || '';
-    const session = await bg('CREATE_SESSION', { title, toFormat, sourceUrl, forceOcr: els.forceOcr.checked });
-    showActiveSection(session);
+    render(await bg('CREATE_SESSION', { title, toFormat, sourceUrl, forceOcr: els.forceOcr.checked }));
     showStatus('Session started', 'success');
   } catch (e) {
     showStatus(e.message, 'error');
@@ -414,13 +384,10 @@ els.capturePageBtn.addEventListener('click', async () => {
     els.capturePageBtn.disabled = true;
     els.capturePageBtn.textContent = 'Capturing...';
 
-    const pageData = await sendToContent('CAPTURE_PAGE');
-    const result = await bg('SUBMIT_PAGE', { pageData });
-
-    els.pageCount.textContent = `${result.page_count} page${result.page_count !== 1 ? 's' : ''}`;
+    const result = await bg('CAPTURE_TAB', { tabId: (await getActiveTab()).id });
     const skipped = result.skipped_image_count || 0;
     if (skipped > 0) {
-      showStatus(`Page ${result.page_count} captured (${skipped} image${skipped !== 1 ? 's' : ''} skipped — cross-origin)`, 'info');
+      showStatus(`Page ${result.page_count} captured (${skipped} image${skipped !== 1 ? 's' : ''} skipped: no access to their site)`, 'info');
     } else {
       showStatus(`Page ${result.page_count} captured`, 'success');
     }
@@ -433,245 +400,65 @@ els.capturePageBtn.addEventListener('click', async () => {
 });
 
 els.toggleAutoBtn.addEventListener('click', async () => {
-  if (autoModeActive) {
-    await sendToContent('STOP_AUTO_CAPTURE');
-    autoModeActive = false;
-    els.toggleAutoBtn.textContent = '\u25B6 Auto';
-    els.autoSettings.classList.add('hidden');
-    showStatus('Auto-capture stopped', 'info');
-  } else {
+  try {
+    if ((await bg('GET_SESSION'))?.autoTabId) {
+      render(await bg('STOP_AUTO_CAPTURE'));
+      els.autoSettings.classList.add('hidden');
+      showStatus('Auto-capture stopped', 'info');
+      return;
+    }
     els.autoSettings.classList.remove('hidden');
     const config = {
       nextMethod: els.nextMethod.value || 'selector',
       nextButtonSelector: els.nextSelector.value.trim() || null,
-      pageTurnDelayMs: parseInt(els.pageTurnDelay.value, 10) || 1500,
       maxPages: parseInt(els.maxPages.value, 10) || 100,
     };
-    saveAutoCaptureSettings();
-    await sendToContent('START_AUTO_CAPTURE', { config });
-    autoModeActive = true;
-    els.toggleAutoBtn.textContent = '\u25A0 Stop';
+    await saveAutoCaptureSettings();
+    render(await bg('START_AUTO_CAPTURE', { tabId: (await getActiveTab()).id, config }));
     showStatus('Auto-capture started', 'success');
-  }
-});
-
-els.pauseBtn.addEventListener('click', () => {
-  chrome.storage.local.get('activeSession', result => {
-    const activeSession = result && result.activeSession;
-    if (!activeSession) return;
-    activeSession.status = 'paused';
-    chrome.storage.local.set({ activeSession }, () => {
-      showPausedSection(activeSession);
-      showStatus('Session paused', 'info');
-    });
-  });
-});
-
-els.resumeBtn.addEventListener('click', () => {
-  chrome.storage.local.get('activeSession', result => {
-    const activeSession = result && result.activeSession;
-    if (!activeSession) return;
-    activeSession.status = 'active';
-    chrome.storage.local.set({ activeSession }, () => {
-      showActiveSection(activeSession);
-      showStatus('Session resumed', 'success');
-    });
-  });
-});
-
-async function doFinishSession(buttonEl) {
-  try {
-    buttonEl.disabled = true;
-    const result = await bg('FINISH_SESSION');
-    showSection('progress-section');
-    setProgress(5, 'Assembling pages...');
-    startWatching(result.job_id);
   } catch (e) {
     showStatus(e.message, 'error');
-    buttonEl.disabled = false;
   }
+});
+
+/** Wire a button to a background message; the popup redraws when the session changes. */
+function onClickSend(button, type, data) {
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    els.statusMsg.classList.add('hidden');
+    try {
+      await bg(type, data);
+      render(await bg('GET_SESSION'));
+    } catch (e) {
+      showStatus(e.message, 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
 }
 
-els.endBtn.addEventListener('click', () => doFinishSession(els.endBtn));
-els.endBtnPaused.addEventListener('click', () => doFinishSession(els.endBtnPaused));
+onClickSend(els.pauseBtn, 'SET_PAUSED', { paused: true });
+onClickSend(els.resumeBtn, 'SET_PAUSED', { paused: false });
+onClickSend(els.endBtn, 'FINISH_SESSION');
+onClickSend(els.endBtnPaused, 'FINISH_SESSION');
+onClickSend(els.retryBtn, 'FINISH_SESSION');
+onClickSend(els.skipWaitingBtn, 'FINISH_SESSION', { skipWaiting: true });
+onClickSend(els.newCaptureBtn, 'CLEAR_SESSION');
+onClickSend(els.cancelAssemblyBtn, 'CLEAR_SESSION');
 
-els.newCaptureBtn.addEventListener('click', async () => {
-  stopWatching();
-  await bg('CLEAR_SESSION');
-  showSection('no-session-section');
-});
-
-els.cancelAssemblyBtn.addEventListener('click', async () => {
-  stopWatching();
-  await bg('CLEAR_SESSION');
-  showSection('no-session-section');
-  showStatus('Assembly cancelled', 'info');
-});
-
-// Listen for background events
-chrome.runtime.onMessage.addListener((message) => {
+chrome.runtime.onMessage.addListener(message => {
   if (message.type === 'AUTO_CAPTURE_DONE') {
-    autoModeActive = false;
-    els.toggleAutoBtn.textContent = '\u25B6 Auto';
     showStatus(`Auto-capture complete: ${message.pageCount} pages`, 'success');
   }
   if (message.type === 'AUTO_CAPTURE_ERROR') {
-    autoModeActive = false;
-    els.toggleAutoBtn.textContent = '\u25B6 Auto';
     const reasons = {
-      page_turn_timeout: 'Page did not turn — check your advance method',
-      max_retries: 'Too many submit failures — check server connection',
-      submit_failed: 'Could not submit first page',
+      page_turn_timeout: 'Page did not turn. Check your advance method',
+      max_retries: 'Pages could not be saved',
+      submit_failed: 'The first page could not be saved',
     };
-    const detail = reasons[message.reason] || message.reason || 'Unknown error';
-    showStatus(`Auto-capture stopped: ${detail}`, 'error');
-    els.statusMsg.classList.remove('hidden'); // keep visible longer
-  }
-  if (message.type === 'PAGE_SUBMITTED') {
-    els.pageCount.textContent = `${message.pageCount} page${message.pageCount !== 1 ? 's' : ''}`;
+    showStatus(`Auto-capture stopped: ${reasons[message.reason] || message.reason}`, 'error', true);
   }
 });
-
-// ─── WebSocket Watching ───────────────────────────────────────────────────────
-
-function stopWatching() {
-  clearTimeout(pollInterval); pollInterval = null;
-  if (activeSocket) { activeSocket.disconnect(); activeSocket = null; }
-}
-
-async function startWatching(jobId) {
-  stopWatching();
-  pollErrorCount = 0;
-
-  const config = await bg('GET_CONFIG');
-  let socketConnected = false;
-
-  const connectTimeoutId = setTimeout(() => {
-    if (!socketConnected) {
-      if (activeSocket) { activeSocket.disconnect(); activeSocket = null; }
-      startPolling(jobId);
-    }
-  }, SOCKET_CONNECT_TIMEOUT_MS);
-
-  const socket = io(config.serverUrl, { transports: ['websocket', 'polling'] });
-  activeSocket = socket;
-
-  socket.on('connect', () => {
-    socketConnected = true;
-    clearTimeout(connectTimeoutId);
-  });
-
-  socket.on('connect_error', () => {
-    if (!socketConnected) {
-      clearTimeout(connectTimeoutId);
-      socket.disconnect(); activeSocket = null;
-      startPolling(jobId);
-    }
-  });
-
-  socket.on('job_update', (update) => {
-    if (update.id !== jobId) return;
-    handleJobUpdate(update);
-  });
-
-  socket.on('disconnect', () => {
-    if (activeSocket) { activeSocket = null; startPolling(jobId); }
-  });
-}
-
-function handleJobUpdate(status) {
-  const pct = parseInt(status.progress, 10) || 0;
-  setProgress(pct, `Status: ${status.status}`);
-
-  if (status.status === 'SUCCESS' || status.status === 'success') {
-    stopWatching();
-    bg('GET_CONFIG').then(config => {
-      els.downloadLink.href = `${config.serverUrl.replace(/\/$/, '')}${status.download_url}`;
-      showSection('result-section');
-      if (status.batch_warnings) showStatus(`⚠ ${status.batch_warnings}`, 'error');
-    });
-  } else if (status.status === 'FAILURE' || status.status === 'failure') {
-    stopWatching();
-    showStatus(`Assembly failed: ${status.error || status.result || 'Unknown error'}`, 'error');
-    bg('GET_SESSION').then(session => {
-      if (session?.status === 'paused') showPausedSection(session);
-      else if (session) showActiveSection(session);
-      else showSection('no-session-section');
-    });
-  }
-}
-
-// ─── Polling ──────────────────────────────────────────────────────────────────
-
-let pollErrorCount = 0;
-const POLL_ERROR_LIMIT = 5;
-let pollBackoffMs = 2000;
-const POLL_BACKOFF_MAX = 15000;
-let lastPollStatus = null;
-
-function startPolling(jobId) {
-  clearInterval(pollInterval);
-  pollErrorCount = 0;
-  pollBackoffMs = 2000;
-  lastPollStatus = null;
-  schedulePoll(jobId);
-}
-
-function schedulePoll(jobId) {
-  clearInterval(pollInterval);
-  pollInterval = setTimeout(async () => {
-    await pollJob(jobId);
-    if (pollInterval !== null) schedulePoll(jobId);
-  }, pollBackoffMs);
-}
-
-async function pollJob(jobId) {
-  try {
-    const status = await bg('POLL_STATUS');
-    pollErrorCount = 0;
-    const pct = parseInt(status.progress, 10) || 0;
-    setProgress(pct, `Status: ${status.status}`);
-
-    // Reset backoff on status change, increase on same status
-    if (status.status !== lastPollStatus) {
-      pollBackoffMs = 2000;
-      lastPollStatus = status.status;
-    } else {
-      pollBackoffMs = Math.min(pollBackoffMs * 2, POLL_BACKOFF_MAX);
-    }
-
-    if (status.status === 'SUCCESS' || status.status === 'success') {
-      clearTimeout(pollInterval); pollInterval = null;
-      const config = await bg('GET_CONFIG');
-      const url = `${config.serverUrl.replace(/\/$/, '')}${status.download_url}`;
-      els.downloadLink.href = url;
-      showSection('result-section');
-      if (status.batch_warnings) {
-        showStatus(`⚠ ${status.batch_warnings}`, 'error');
-      }
-    } else if (status.status === 'FAILURE' || status.status === 'failure') {
-      clearTimeout(pollInterval); pollInterval = null;
-      showStatus(`Assembly failed: ${status.error || status.result || 'Unknown error'}`, 'error');
-      const session = await bg('GET_SESSION');
-      if (session?.status === 'paused') {
-        showPausedSection(session);
-      } else if (session) {
-        showActiveSection(session);
-      } else {
-        showSection('no-session-section');
-      }
-    }
-  } catch (e) {
-    pollErrorCount++;
-    pollBackoffMs = Math.min(pollBackoffMs * 2, POLL_BACKOFF_MAX);
-    console.warn(`[DocuFlux] Poll error (${pollErrorCount}/${POLL_ERROR_LIMIT}):`, e.message);
-    if (pollErrorCount >= POLL_ERROR_LIMIT) {
-      clearTimeout(pollInterval); pollInterval = null;
-      showStatus('Assembly status unavailable — job may have failed', 'error');
-      setProgress(0, 'Could not reach server');
-    }
-  }
-}
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 

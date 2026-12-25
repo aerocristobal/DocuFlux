@@ -6,7 +6,7 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      include: ['background.js', 'content.js'],
+      include: ['delivery.js', 'background.js', 'content.js', 'popup.js'],
     },
   },
 });

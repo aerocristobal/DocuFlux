@@ -11,8 +11,8 @@ export default [
         ...globals.browser,
         ...globals.webextensions,
         ...globals.node,
-        io: 'readonly',
         DOMPurify: 'readonly',
+        TurndownService: 'readonly',
       },
     },
     rules: {

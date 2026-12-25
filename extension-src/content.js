@@ -54,6 +54,7 @@
   let autoRetryCount = 0;
   let turnTimeoutRetries = 0;
   let lastScreenshotHash = null;
+  let submitting = false;               // one page at a time: a second submit would also advance twice
 
   /** Returns false when the extension context has been invalidated (e.g. extension reload). */
   function isContextValid() {
@@ -62,101 +63,125 @@
 
   // ─── Content Extraction ──────────────────────────────────────────────────────
 
+  const textLength = el => el.innerText.trim().length;
+
+  /**
+   * The element holding the page's content. Of the candidates, start from the one with the
+   * most text and take the tightest one that still holds most of it: that finds the article
+   * inside <main>, but not a short teaser that merely comes first.
+   */
   function findContentElement() {
-    for (const sel of KINDLE_SELECTORS) {
-      const el = document.querySelector(sel);
+    if (isKindleReader()) {
+      const el = document.querySelector(KINDLE_SELECTORS.join(','));
       if (el) return { element: el, method: 'kindle' };
     }
-    for (const sel of GENERIC_SELECTORS) {
-      const el = document.querySelector(sel);
-      if (el && el.innerText.trim().length > 100) return { element: el, method: 'generic' };
-    }
-    return { element: document.body, method: 'body' };
+    const candidates = [...document.querySelectorAll(GENERIC_SELECTORS.join(','))]
+      .map(element => ({ element, length: textLength(element) }))
+      .filter(c => c.length > 100)
+      .sort((a, b) => a.length - b.length);
+    const most = candidates.at(-1)?.length;
+    const best = candidates.find(c => c.length >= most * 0.6);
+    return best ? { element: best.element, method: 'generic' } : { element: document.body, method: 'body' };
   }
 
-  function elementToMarkdown(el) {
-    // Basic HTML-to-Markdown conversion
-    let html = DOMPurify.sanitize(el.innerHTML || '', {
-      ALLOWED_TAGS: ['h1','h2','h3','h4','h5','h6','p','a','img','ul','ol','li',
-                     'b','strong','i','em','code','pre','blockquote','br','hr',
-                     'div','span','table','thead','tbody','tr','th','td'],
-      ALLOWED_ATTR: ['href','src','alt','title','class']
+  // ─── Markdown ────────────────────────────────────────────────────────────────
+
+  let turndown = null;
+
+  function getTurndown() {
+    if (turndown) return turndown;
+    turndown = new TurndownService({
+      headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-', emDelimiter: '_',
     });
-
-    // Headings
-    html = html.replace(/<h1[^>]*>(.*?)<\/h1>/gis, '\n# $1\n');
-    html = html.replace(/<h2[^>]*>(.*?)<\/h2>/gis, '\n## $1\n');
-    html = html.replace(/<h3[^>]*>(.*?)<\/h3>/gis, '\n### $1\n');
-    html = html.replace(/<h4[^>]*>(.*?)<\/h4>/gis, '\n#### $1\n');
-
-    // Strong / em
-    html = html.replace(/<(strong|b)[^>]*>(.*?)<\/\1>/gis, '**$2**');
-    html = html.replace(/<(em|i)[^>]*>(.*?)<\/\1>/gis, '_$2_');
-
-    // Links
-    html = html.replace(/<a[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gis, '[$2]($1)');
-
-    // Images — replace with placeholder; actual images captured separately
-    html = html.replace(/<img[^>]*src="([^"]*)"[^>]*alt="([^"]*)"[^>]*\/?>/gi, '![$2]($1)');
-    html = html.replace(/<img[^>]*src="([^"]*)"[^>]*\/?>/gi, '![]($1)');
-
-    // Paragraphs and breaks
-    html = html.replace(/<br\s*\/?>/gi, '\n');
-    html = html.replace(/<p[^>]*>/gi, '\n');
-    html = html.replace(/<\/p>/gi, '\n');
-
-    // Block quotes
-    html = html.replace(/<blockquote[^>]*>(.*?)<\/blockquote>/gis, (_, inner) =>
-      inner.trim().split('\n').map(l => `> ${l}`).join('\n')
-    );
-
-    // Code
-    html = html.replace(/<code[^>]*>(.*?)<\/code>/gis, '`$1`');
-    html = html.replace(/<pre[^>]*>(.*?)<\/pre>/gis, '\n```\n$1\n```\n');
-
-    // Lists
-    html = html.replace(/<li[^>]*>(.*?)<\/li>/gis, '- $1\n');
-    html = html.replace(/<\/?[uo]l[^>]*>/gi, '\n');
-
-    // Strip remaining tags and decode HTML entities via the browser DOM API.
-    // A detached element strips all tags through textContent without regex
-    // edge-cases (partial tags, bad tag filters, double-unescaping). The
-    // element is never inserted into the document so no scripts execute.
-    const tmpDiv = document.createElement('div');
-    tmpDiv.innerHTML = html;
-    let text = (tmpDiv.textContent || tmpDiv.innerText || '')
-      .replace(/\u00A0/g, ' ');  // normalise non-breaking spaces (&nbsp;)
-
-    // Normalise whitespace
-    text = text.replace(/\n{3,}/g, '\n\n').trim();
-    return text;
+    turndown.addRule('strikethrough', {
+      filter: ['del', 's', 'strike'], replacement: content => `~~${content}~~`,
+    });
+    // Turndown has no table support. Cells hold one line in a pipe table, so block content
+    // inside them is joined; a table used for page layout is unwrapped instead.
+    turndown.addRule('table', {
+      filter: 'table',
+      replacement(content, table) {
+        const rows = [...table.rows].map(row => [...row.cells]);
+        const columns = Math.max(0, ...rows.map(row => row.length));
+        if (columns < 2 || table.querySelector('table')) return `\n\n${content}\n\n`;
+        const cell = td => (td ? turndown.turndown(td) : '')
+          .replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim();
+        const line = row => `| ${Array.from({ length: columns }, (_, i) => cell(row[i])).join(' | ')} |`;
+        const [head, ...body] = rows.map(line);
+        const rule = `|${' --- |'.repeat(columns)}`;
+        return `\n\n${[head, rule, ...body].join('\n')}\n\n`;
+      },
+    });
+    return turndown;
   }
 
+  /**
+   * Convert an element to Markdown. imageNames maps captured <img> elements to filenames,
+   * so each image lands where it was on the page rather than after it.
+   */
+  function elementToMarkdown(el, imageNames = new Map()) {
+    const clone = el.cloneNode(true);
+    const cloned = clone.querySelectorAll('img');
+    el.querySelectorAll('img').forEach((img, i) => {
+      const name = imageNames.get(img);
+      // blob: and data: addresses mean nothing outside this tab.
+      if (name) cloned[i].setAttribute('src', name);
+      else if (/^https?:/.test(img.src)) cloned[i].setAttribute('src', img.src);
+      else cloned[i].remove();
+    });
+    const links = clone.querySelectorAll('a[href]');
+    el.querySelectorAll('a[href]').forEach((a, i) => links[i].setAttribute('href', a.href));
+    // Turndown only fences <pre> that wraps <code>.
+    clone.querySelectorAll('pre').forEach(pre => {
+      if (pre.firstElementChild?.tagName === 'CODE') return;
+      const code = document.createElement('code');
+      code.textContent = pre.textContent;
+      pre.replaceChildren(code);
+    });
+    const clean = DOMPurify.sanitize(clone, {
+      RETURN_DOM: true,
+      FORBID_TAGS: ['style', 'svg', 'math', 'form', 'input', 'button', 'select', 'textarea', 'iframe'],
+    });
+    return getTurndown().turndown(clean).replace(/\u00A0/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  // ─── Images ──────────────────────────────────────────────────────────────────
+
+  function drawToDataUrl(img) {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';   // JPEG has no transparency; without this it turns black
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0);
+    return canvas.toDataURL('image/jpeg', 0.85);
+  }
+
+  /** Returns the images, how many could not be read, and the filename given to each <img>. */
   async function captureImages(contentElement) {
     const images = [];
+    const names = new Map();
     let skipped = 0;
-    const imgEls = contentElement.querySelectorAll('img');
-
-    for (const img of imgEls) {
+    const stamp = Date.now();
+    for (const img of contentElement.querySelectorAll('img')) {
       if (img.naturalWidth < MIN_IMAGE_SIZE || img.naturalHeight < MIN_IMAGE_SIZE) continue;
-
-      const filename = `img_${Date.now()}_${images.length}.jpg`;
+      let b64 = null;
       try {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        const b64 = canvas.toDataURL('image/jpeg', 0.85);
-        images.push({ filename, b64, alt: img.alt || '' });
-      } catch (e) {
-        // CORS-tainted image — count and skip
-        skipped++;
-        console.debug('[DocuFlux] Skipping tainted image:', img.src, e.message);
+        b64 = drawToDataUrl(img);
+      } catch {
+        // From another site: the page may not read it, but the extension may.
+        const reply = await chrome.runtime.sendMessage({ type: 'FETCH_IMAGE', url: img.currentSrc || img.src })
+          .catch(() => null);
+        b64 = reply?.dataUrl || null;
       }
+      if (!b64) { skipped++; continue; }
+      const ext = b64.match(/^data:image\/(\w+)/)?.[1].replace('jpeg', 'jpg') || 'jpg';
+      const filename = `img_${stamp}_${images.length}.${ext}`;
+      images.push({ filename, b64, alt: img.alt || '' });
+      names.set(img, filename);
     }
-
-    return { images, skipped };
+    return { images, skipped, names };
   }
 
   // ─── Site Detection ─────────────────────────────────────────────────────────
@@ -166,7 +191,7 @@
   }
 
   function isKindleReader() {
-    return location.hostname === 'read.amazon.com';
+    return /^read\.amazon\.[a-z.]+$/.test(location.hostname);
   }
 
   // ─── Main Capture ─────────────────────────────────────────────────────────────
@@ -203,10 +228,6 @@
         console.log('[DocuFlux] GET_PERCIPIO_CONTENT cache:', cached?.text?.length || 0, 'chars');
         if (cached?.text?.length > 50) {
           percipioText = cached.text;
-          // Cache may have images with b64 data from percipio-frame.js
-          if (cached.images?.length && percipioImages.length === 0) {
-            percipioImages = cached.images.filter(img => img.b64);
-          }
         }
       }
 
@@ -217,7 +238,6 @@
           text: percipioText,
           images: percipioImages,
           extraction_method: 'percipio_frame',
-          page_hint: 0,
           needs_screenshot: false,
           skipped_image_count: 0,
         };
@@ -230,15 +250,14 @@
         text: '',
         images: [],
         extraction_method: 'percipio_screenshot',
-        page_hint: 0,
         needs_screenshot: true,
         skipped_image_count: 0,
       };
     }
 
     const { element, method } = findContentElement();
-    const text = elementToMarkdown(element);
-    const { images, skipped } = await captureImages(element);
+    const { images, skipped, names } = await captureImages(element);
+    const text = elementToMarkdown(element, names);
 
     // If content is too short (canvas-rendered pages like Kindle Cloud Reader),
     // signal the background to take a tab screenshot for OCR.
@@ -250,20 +269,11 @@
       text,
       images,
       extraction_method: method,
-      page_hint: getPageHint(),
       needs_screenshot: needsScreenshot,
       skipped_image_count: skipped,
     };
 
-    lastCapturedContent = text;
     return pageData;
-  }
-
-  function getPageHint() {
-    // Try Kindle page number attribute
-    const el = document.querySelector('[data-page-number]');
-    if (el) return parseInt(el.dataset.pageNumber, 10) || 0;
-    return 0;
   }
 
   // ─── Page Advancement ────────────────────────────────────────────────────────
@@ -360,6 +370,7 @@
 
     // Detect canvas pages by capturing first page
     const firstPageData = await captureCurrentPage();
+    lastCapturedContent = pageIdentity(firstPageData);
     // Percipio: never use screenshot mode — text extraction works via executeScript
     // even if the first attempt returns empty (timing). Always use DOM observer.
     const isCanvasPage = isPercipioReader() ? false : firstPageData.needs_screenshot;
@@ -424,6 +435,7 @@
     clearInterval(screenshotPollInterval);
     screenshotPollInterval = setInterval(async () => {
       if (!autoModeActive || !isContextValid()) { clearInterval(screenshotPollInterval); stopAutoCapture(); return; }
+      if (submitting) return;
 
       let dataUrl;
       try {
@@ -445,15 +457,16 @@
         url: location.href,
         title: document.title,
         text: '',
-        images: [],
+        images: [{ filename: 'screenshot.jpg', b64: dataUrl, alt: '', is_screenshot: true }],
         extraction_method: 'screenshot',
-        page_hint: getPageHint(),
-        needs_screenshot: true,
       };
 
+      submitting = true;
       chrome.runtime.sendMessage({ type: 'SUBMIT_PAGE', pageData }, response => {
+        submitting = false;
         if (!autoModeActive) return;
         if (response?.error) {
+          lastScreenshotHash = null;   // not saved, so the next poll must try it again
           autoRetryCount++;
           if (autoRetryCount >= MAX_AUTO_RETRIES) {
             stopAutoCapture();
@@ -489,7 +502,7 @@
       if (isKindleReader()) {
         const { element } = findContentElement();
         const text = elementToMarkdown(element);
-        if (text !== lastCapturedContent && text.trim().length > 50) {
+        if (pageIdentity({ text }) !== lastCapturedContent && text.trim().length > 50) {
           // Content changed but observer missed it — process it
           handleMutation();
           return;
@@ -514,40 +527,29 @@
     if (!autoModeActive) return;
     if (!isContextValid()) { stopAutoCapture(); return; }
 
-    // Percipio: use captureCurrentPage() which extracts via executeScript across
-    // cross-origin frames. Local DOM only contains nav chrome on Percipio pages.
-    if (isPercipioReader()) {
-      const pageData = await captureCurrentPage();
-      if (!pageData.text || pageData.text === lastCapturedContent) return;
-      clearTimeout(pageTurnTimer);
-      submitAutoPage(pageData);
+    const pageData = await captureCurrentPage();
+    if (!autoModeActive) return;   // stopped while reading the page
+    if (submitting) {
+      // Look again afterwards: this may be a page turned while the last one was being saved.
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(handleMutation, AUTO_CAPTURE_DEBOUNCE);
       return;
     }
+    if (pageIdentity(pageData) === lastCapturedContent) return; // No real change
 
-    const { element, method } = findContentElement();
-    const text = elementToMarkdown(element);
-
-    if (text === lastCapturedContent) return; // No real change
-
-    // Page changed — clear turn timeout
     clearTimeout(pageTurnTimer);
-
-    const { images, skipped } = await captureImages(element);
-    const pageData = {
-      url: location.href,
-      title: document.title,
-      text,
-      images,
-      extraction_method: method,
-      page_hint: getPageHint(),
-      skipped_image_count: skipped,
-    };
-
     submitAutoPage(pageData);
   }
 
+  /** What makes a page a different page. Image filenames change on every capture. */
+  function pageIdentity(pageData) {
+    return pageData.text.replace(/img_\d+_/g, '');
+  }
+
   function submitAutoPage(pageData) {
+    submitting = true;
     chrome.runtime.sendMessage({ type: 'SUBMIT_PAGE', pageData }, response => {
+      submitting = false;
       if (!autoModeActive) return;
       if (!isContextValid()) { stopAutoCapture(); return; }
 
@@ -565,7 +567,7 @@
 
       autoRetryCount = 0;
       turnTimeoutRetries = 0;
-      lastCapturedContent = pageData.text;
+      lastCapturedContent = pageIdentity(pageData);
       const pageCount = response?.page_count || 0;
       const maxPages = autoModeConfig.maxPages || 100;
 
@@ -637,6 +639,6 @@
 
   // Test exports
   if (typeof module !== 'undefined') {
-    module.exports = { findContentElement, elementToMarkdown, captureImages };
+    module.exports = { findContentElement, elementToMarkdown, captureImages, captureCurrentPage };
   }
 })();

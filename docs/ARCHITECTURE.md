@@ -107,7 +107,9 @@ flowchart LR
 
 ### 2.6 Browser extension (`extension-src/`)
 
-- Chrome MV3 / Firefox MV2 manifests; DOMPurify for sanitization; Socket.IO client for progress; built via `scripts/build-extension.js`.
+- MV3 manifests for Chrome 120+ and Firefox 128+; DOMPurify for sanitization and Turndown for HTML → Markdown; built via `scripts/build-extension.js`.
+- `delivery.js` owns the session and an IndexedDB outbox. Pages are stored first, then sent one at a time in capture order. Each keeps its `page_sequence` across retries, so the server can drop repeats. An alarm restarts delivery if the browser stops the extension. Finish waits for the outbox to empty.
+- Screenshots are taken when a page is captured, and only while its tab is showing.
 
 ### 2.7 Inter-container contracts
 
