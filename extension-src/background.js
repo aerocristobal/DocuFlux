@@ -38,18 +38,19 @@ class TabHiddenError extends Error {
   constructor() { super('Return to the tab being captured to continue'); }
 }
 
+async function requireVisible(tabId) {
+  const tab = await ext.tabs.get(tabId);
+  if (!tab.active) throw new TabHiddenError();
+  return tab;
+}
+
 /**
  * Screenshot a specific tab. The browser can only photograph whatever is showing in a
  * window, so check before and after: capturing the page the user switched to would put
  * something private into the document.
  */
 async function captureScreenshot(tabId) {
-  const requireVisible = async () => {
-    const tab = await ext.tabs.get(tabId);
-    if (!tab.active) throw new TabHiddenError();
-    return tab;
-  };
-  const { windowId } = await requireVisible();
+  const { windowId } = await requireVisible(tabId);
   const shoot = () => ext.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 85 });
   let dataUrl;
   try {
@@ -58,18 +59,21 @@ async function captureScreenshot(tabId) {
     // Chrome allows two screenshots a second.
     if (!/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e.message)) throw e;
     await new Promise(r => setTimeout(r, 1000));
-    await requireVisible();
+    await requireVisible(tabId);
     dataUrl = await shoot();
   }
-  await requireVisible();
+  await requireVisible(tabId);
   return dataUrl;
 }
 
 /** Read the page showing in a tab, with a screenshot when its text cannot be read. */
 async function capturePage(tabId, forceOcr) {
   const { needs_screenshot: needsScreenshot, ...page } = await sendToTab(tabId, { type: 'CAPTURE_PAGE' });
-  // Taken now, never at delivery time, when the tab may show something else.
-  if (needsScreenshot || forceOcr) {
+  const supplied = page.images?.find(i => i.is_screenshot);
+  if (supplied) {
+    page.thumbnail = await thumbnailOf(supplied.b64);
+  } else if (needsScreenshot || forceOcr) {
+    // Taken now, never at delivery time, when the tab may show something else.
     const screenshot = await captureScreenshot(tabId);
     page.images = [
       { filename: 'screenshot.jpg', b64: screenshot, alt: '', is_screenshot: true },
@@ -433,6 +437,9 @@ async function handleMessage(message, sender) {
 
     case 'REMOVE_PAGE':
       return removePage(message.sequence);
+
+    case 'SAVE_SITE_SETTINGS':
+      return saveSiteSettings(new URL(message.url).hostname, message.settings);
 
     case 'FIND_NEXT':
       return sendToTab(message.tabId, { type: 'FIND_NEXT' });

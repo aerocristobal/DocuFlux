@@ -30,7 +30,14 @@
     <p id="notice" role="status"></p>
   </main>
   <footer>
-    <p id="server"></p>
+    <details>
+      <summary id="server"></summary>
+      <form id="server-form" class="fields">
+        <label for="server-url">Server address</label>
+        <input type="url" id="server-url" required>
+        <button>Save address</button>
+      </form>
+    </details>
     <button id="open-panel" class="link">Open side panel</button>
   </footer>
   <script src="site-profiles.js"></script>

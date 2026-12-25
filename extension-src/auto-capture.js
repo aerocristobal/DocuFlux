@@ -15,7 +15,7 @@
  */
 
 /* global ext, generateId, getSession, updateSession, enqueuePage, finishSession, storageGet, storageSet, sendToTab,
-   captureScreenshot, TabHiddenError, capturePage, blobToDataUrl, siteProfile, clickNextInFrame, pressRightInFrame, readFrameText */
+   captureScreenshot, requireVisible, TabHiddenError, capturePage, blobToDataUrl, siteProfile, clickNextInFrame, pressRightInFrame, readFrameText */
 
 const AUTO_ALARM = 'docuflux-auto';
 const TURN_ATTEMPTS = 3;
@@ -273,7 +273,9 @@ async function readPage(auto) {
     page.text = text.length >= 50 ? text : null;
   }
   if (page.text) return page;
-  const screenshot = await captureScreenshot(auto.tabId);
+  // A hidden reader may not turn its pages, which would look like the end of the book.
+  if (page.screenshot) await requireVisible(auto.tabId);
+  const screenshot = page.screenshot || await captureScreenshot(auto.tabId);
   return { ...page, screenshot, pixels: await shrink(screenshot) };
 }
 

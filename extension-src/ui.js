@@ -57,7 +57,11 @@ function describe(s) {
 
 /** What is wrong, and what can be done about it: { text, actions: [[label, function]] }. */
 function findProblem(s) {
-  if (problem) return problem;
+  if (problem) {
+    // A capture under way stays with the server it was begun on.
+    const unreachable = !s && /^Can't reach the DocuFlux server/.test(problem.text);
+    return unreachable ? { ...problem, actions: [['Change server address', showServerAddress]] } : problem;
+  }
   if (s?.status === 'failed') {
     return {
       text: `The document could not be created: ${s.error}`,
@@ -325,6 +329,7 @@ el('turning').addEventListener('change', () => {
     finishWhenDone: el('finish-when-done').checked,
   };
   drawSettings();
+  send('SAVE_SITE_SETTINGS', { url: tab.url, settings });    // or closing the panel would lose them
 });
 
 el('turning').addEventListener('toggle', async () => {
@@ -335,6 +340,11 @@ el('turning').addEventListener('toggle', async () => {
 });
 
 // ─── The server ───────────────────────────────────────────────────────────────
+
+function showServerAddress() {
+  el('server').closest('details').open = true;
+  el('server-url').focus();
+}
 
 async function checkServer() {
   const { serverUrl, ok } = await send('CHECK_SERVER');
@@ -378,7 +388,9 @@ async function followTab() {
   const moved = front?.id !== tab?.id || front?.url !== tab?.url;
   tab = front && { id: front.id, windowId: front.windowId, url: isWeb ? front.url : undefined };
   if (moved) {
-    if (document.activeElement !== el('doc-title')) el('doc-title').value = isWeb ? front.title : '';
+    const isKindle = siteProfile(tab?.url).id === 'kindle';    // whose tab is only called Kindle
+    el('doc-title').placeholder = isKindle ? 'Taken from the book' : '';
+    if (document.activeElement !== el('doc-title')) el('doc-title').value = isWeb && !isKindle ? front.title : '';
     await loadSettings();
   }
   draw();

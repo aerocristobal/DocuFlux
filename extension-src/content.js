@@ -16,14 +16,6 @@
 
   // ─── Constants ───────────────────────────────────────────────────────────────
 
-  const KINDLE_SELECTORS = [
-    '.kg-page-text',
-    '[data-page-number]',
-    '#KindleReaderPage',
-    '.kindleReader',
-    '#book-reader',
-  ];
-
   const GENERIC_SELECTORS = [
     'article',
     'main',
@@ -47,10 +39,6 @@
    * inside <main>, but not a short teaser that merely comes first.
    */
   function findContentElement() {
-    if (isKindleReader()) {
-      const el = document.querySelector(KINDLE_SELECTORS.join(','));
-      if (el) return { element: el, method: 'kindle' };
-    }
     const candidates = [...document.querySelectorAll(GENERIC_SELECTORS.join(','))]
       .map(element => ({ element, length: textLength(element) }))
       .filter(c => c.length > 100)
@@ -170,6 +158,19 @@
     return /^read\.amazon\.[a-z.]+$/.test(location.hostname);
   }
 
+  /**
+   * Kindle shows each page as one picture. Everything else there is menus and hidden
+   * strings, so its text is never the book's. Returns null if the reader is not as expected.
+   */
+  function kindlePicture() {
+    if (!document.querySelector('#kr-renderer')) return null;
+    const img = document.querySelector('#kr-renderer .kg-full-page-img img');
+    if (!img?.complete || !img.naturalWidth) throw new Error('The page is still loading. Try again in a moment.');
+    return drawToDataUrl(img);
+  }
+
+  const kindleTitle = () => document.querySelector('.top-chrome__book-title')?.textContent.trim() || document.title;
+
   // ─── Main Capture ─────────────────────────────────────────────────────────────
 
   async function captureCurrentPage() {
@@ -231,11 +232,24 @@
       };
     }
 
+    if (isKindleReader()) {
+      const picture = kindlePicture();
+      return {
+        url: location.href,
+        title: kindleTitle(),
+        text: '',
+        images: picture ? [{ filename: 'screenshot.jpg', b64: picture, alt: '', is_screenshot: true }] : [],
+        extraction_method: 'kindle',
+        needs_screenshot: !picture,
+        skipped_image_count: 0,
+      };
+    }
+
     const { element, method } = findContentElement();
     const { images, skipped, names } = await captureImages(element);
     const text = elementToMarkdown(element, names);
 
-    // If content is too short (canvas-rendered pages like Kindle Cloud Reader),
+    // If content is too short (canvas-rendered pages),
     // signal the background to take a tab screenshot for OCR.
     const needsScreenshot = text.trim().length < MIN_PAGE_TEXT;
 
@@ -266,8 +280,14 @@
     return `${str.length}:${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
   }
 
-  /** text is null when the page has nothing readable, so has to be looked at instead. */
+  /**
+   * text is null when the page has nothing readable, so has to be looked at instead: at
+   * screenshot, if the page supplies a picture of itself.
+   */
   function describePage() {
+    if (isKindleReader()) {
+      return { url: location.href, title: kindleTitle(), text: null, screenshot: kindlePicture() };
+    }
     const { element } = findContentElement();
     const text = element.innerText.trim();
     const pictures = [...element.querySelectorAll('img')].map(img => img.currentSrc || img.src);
@@ -323,6 +343,10 @@
 
   /** See turnPage() in auto-capture.js for what the outcomes mean. */
   function turnPage({ method, selector }) {
+    // On a book's last page Kindle offers only the way back.
+    if (isKindleReader() && document.querySelector('#kr-chevron-left') && !document.querySelector('#kr-chevron-right')) {
+      return { outcome: 'end' };
+    }
     if (method === 'key-right') { pressKey('ArrowRight', 39); return { outcome: 'turned' }; }
     if (method === 'key-space') { pressKey(' ', 32); return { outcome: 'turned' }; }
 
@@ -407,7 +431,9 @@
       captureCurrentPage().then(sendResponse).catch(e => sendResponse({ error: e.message }));
       return true;
     }
-    if (message.type === 'DESCRIBE_PAGE') sendResponse(describePage());
+    if (message.type === 'DESCRIBE_PAGE') {
+      try { sendResponse(describePage()); } catch (e) { sendResponse({ error: e.message }); }
+    }
     if (message.type === 'TURN_PAGE') sendResponse(turnPage(message));
     if (message.type === 'FIND_NEXT') {
       const next = findNext();

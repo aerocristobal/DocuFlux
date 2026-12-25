@@ -30,7 +30,10 @@ function showSite(options) {
   vi.spyOn(chrome.tabs, 'sendMessage').mockImplementation(async (id, m) => {
     const text = `page ${site.page}`;
     if (m.type === 'DESCRIBE_PAGE') {
-      return { url: url(site.page), title: 'T', text: site.canvas ? null : text + (site.ticker ? site.tick++ : '') };
+      return {
+        url: url(site.page), title: 'T', text: site.canvas ? null : text + (site.ticker ? site.tick++ : ''),
+        ...(site.picture ? { screenshot: `data:image/jpeg;base64,${site.page}` } : {}),
+      };
     }
     if (m.type === 'CAPTURE_PAGE') return { url: url(site.page), text, images: [] };
     if (m.type === 'TURN_PAGE') {
@@ -108,6 +111,17 @@ describe('auto-capture', () => {
     expect(texts()).toEqual(['1', '2', '3', '4']);
     expect(server.pages[0].images[0].is_screenshot).toBe(true);
     expect(site.turns).toBe(3 + 3);                     // three real turns, then three tries
+  });
+
+  it('uses the picture a reader supplies, but only while its tab is showing', async () => {
+    showSite({ count: 3, canvas: true, sameUrl: true, picture: true, active: false });
+    await begin({ method: 'key-right' });
+    await settled(async () => expect((await auto()).message).toMatch(/Return to the tab/));
+    expect(server.pages).toHaveLength(0);
+    site.active = true;
+    await ended('done');
+    expect(texts()).toEqual(['1', '2', '3']);
+    expect(chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
   });
 
   it('tries again when a page turn is ignored, without skipping a page', async () => {
@@ -299,6 +313,12 @@ describe('auto-capture', () => {
     await ended('done');
     expect(texts()).toEqual(pagesTo(3));
     expect(frames.mock.calls.some(([o]) => o.func?.name === 'pressRightInFrame')).toBe(false);
+  });
+
+  it('saves settings before anything is started', async () => {
+    await ext.send('SAVE_SITE_SETTINGS', { url: 'https://docs.test/1', settings: { method: 'next-link', maxPages: 5 } });
+    const { siteSettings } = await chrome.storage.local.get('siteSettings');
+    expect(siteSettings['docs.test']).toMatchObject({ method: 'next-link', maxPages: 5 });
   });
 
   it('remembers the settings for each site', async () => {

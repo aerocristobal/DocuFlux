@@ -144,7 +144,8 @@ footer {
   color: var(--quiet);
   font-size: 13px;
 }
-.popup footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.popup footer { display: flex; justify-content: space-between; align-items: start; gap: 10px; }
+.popup footer details { flex: 1; min-width: 0; }
 #server { overflow-wrap: anywhere; }
 #server.offline { color: var(--alert-text); }
 .popup .link { white-space: nowrap; }

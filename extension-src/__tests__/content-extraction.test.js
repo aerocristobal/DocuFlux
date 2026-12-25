@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // The real libraries, as content.js finds them in the page
 globalThis.DOMPurify = require('dompurify')(window);
@@ -59,16 +59,71 @@ describe('findContentElement', () => {
     expect(content.findContentElement().element.tagName).toBe('MAIN');
   });
 
-  it('does not use Kindle selectors on other sites', () => {
-    document.body.innerHTML = `<div data-page-number="1">1</div><article>${'x'.repeat(200)}</article>`;
-    expect(content.findContentElement().method).toBe('generic');
-  });
-
   it('skips generic elements with too little text', () => {
     document.body.innerHTML = '<article>short</article>';
     const result = content.findContentElement();
     expect(result.method).toBe('body');
   });
+});
+
+describe('Kindle', () => {
+  // As served in December 2026: the page is a picture, among menus and hidden test strings.
+  const reader = inside => `<div id="kr-renderer"><div class="kg-full-page-img">${inside}</div></div>
+    <p>Kindle Library</p><p>Page i of 228</p>${'<p>Test: .nav-sprite-v1</p>'.repeat(10)}`;
+  const at = (host, run) => {
+    vi.stubGlobal('location', { hostname: host, href: `https://${host}/?asin=B0` });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ fillRect() {}, drawImage() {} });
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,PAGE');
+    return Promise.resolve(run()).finally(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  };
+  const showPage = (width = 2530) => {
+    document.body.innerHTML = reader('<img>');
+    const img = document.querySelector('img');
+    Object.defineProperty(img, 'complete', { value: width > 0 });
+    Object.defineProperty(img, 'naturalWidth', { value: width });
+  };
+
+  it('captures the picture of the page and none of the text around it', () => at('read.amazon.com', async () => {
+    showPage();
+    expect(await content.captureCurrentPage()).toMatchObject({
+      text: '', needs_screenshot: false,
+      images: [{ filename: 'screenshot.jpg', b64: 'data:image/jpeg;base64,PAGE', is_screenshot: true }],
+    });
+    expect(content.describePage()).toMatchObject({ text: null, screenshot: 'data:image/jpeg;base64,PAGE' });
+  }));
+
+  it('names the page after the book', () => at('read.amazon.com', async () => {
+    showPage();
+    expect(content.describePage().title).toBe(document.title);
+    document.body.insertAdjacentHTML('beforeend', '<ion-title class="top-chrome__book-title"> My Book </ion-title>');
+    expect(content.describePage().title).toBe('My Book');
+    expect((await content.captureCurrentPage()).title).toBe('My Book');
+  }));
+
+  it('knows the last page by its having only a Previous arrow', () => at('read.amazon.com', () => {
+    const turn = arrows => {
+      document.body.innerHTML = arrows.map(a => `<button id="kr-chevron-${a}"></button>`).join('');
+      return content.turnPage({ method: 'key-right' }).outcome;
+    };
+    expect(turn(['left'])).toBe('end');
+    expect(turn(['left', 'right'])).toBe('turned');
+    expect(turn(['right'])).toBe('turned');
+    expect(turn([])).toBe('turned');       // the arrows may just be hidden
+  }));
+
+  it('does not take a page that is still loading', () => at('read.amazon.co.uk', async () => {
+    for (const html of [() => showPage(0), () => { document.body.innerHTML = reader(''); }]) {
+      html();
+      await expect(content.captureCurrentPage()).rejects.toThrow(/still loading/);
+      expect(() => content.describePage()).toThrow(/still loading/);
+    }
+  }));
+
+  it('asks for a screenshot if the reader has changed, never using the text', () => at('read.amazon.com', async () => {
+    document.body.innerHTML = '<p>Kindle Library, and many more words than a page of pictures has</p>';
+    expect(await content.captureCurrentPage()).toMatchObject({ text: '', images: [], needs_screenshot: true });
+    expect(content.describePage().text).toBe(null);
+  }));
 });
 
 describe('elementToMarkdown', () => {

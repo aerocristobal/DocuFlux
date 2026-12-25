@@ -80,6 +80,20 @@ describe('capturing', () => {
     expect(sent[0]).toEqual(['CAPTURE_TAB', { tabId: 4, details: { title: 'Page title', toFormat: 'epub3', forceOcr: true } }]);
   });
 
+  it('leaves naming a Kindle book to the reader, whose tab is only called Kindle', async () => {
+    await open('panel.html', { tab: { id: 4, url: 'https://read.amazon.com/?asin=B0', title: 'Kindle' } });
+    expect($('doc-title').value).toBe('');
+    expect($('doc-title').placeholder).toBe('Taken from the book');
+  });
+
+  it('keeps page-turning settings as soon as they are changed', async () => {
+    await open('panel.html');
+    $('max-pages').value = '5';
+    $('max-pages').dispatchEvent(new Event('change', { bubbles: true }));
+    await settled(() => expect(sent[0]?.[0]).toBe('SAVE_SITE_SETTINGS'));
+    expect(sent[0][1]).toMatchObject({ url: 'https://docs.test/1', settings: { maxPages: 5 } });
+  });
+
   it('cannot be pressed twice at once', async () => {
     let release;
     await open('popup.html', { session: SESSION, reply: () => new Promise(r => { release = r; }) });
@@ -154,6 +168,17 @@ describe('problems', () => {
     expect($('capture').disabled).toBe(true);
     await open('panel.html', { tab: { id: 1 } });
     expect(buttons()).toContain('Allow every site');
+  });
+
+  it('lead to the server address when the server cannot be reached', async () => {
+    for (const page of ['popup.html', 'panel.html']) {
+      await open(page, { online: false, reply: () => ({ error: "Can't reach the DocuFlux server at http://localhost:5000" }) });
+      $('capture').click();
+      await settled(() => expect(buttons()).toEqual(['Change server address', 'Dismiss']));
+      $('problem-actions').firstChild.click();
+      await settled(() => expect(document.activeElement).toBe($('server-url')));
+      expect($('server').closest('details').open).toBe(true);
+    }
   });
 
   it('say when the server cannot be reached', async () => {

@@ -368,6 +368,20 @@ describe('screenshots', () => {
     await expect(ext.page('', { needs_screenshot: true })).rejects.toThrow(/Return to the tab/);
   });
 
+  it('are not taken when the reader supplied the page as a picture', async () => {
+    const shoot = vi.spyOn(chrome.tabs, 'captureVisibleTab');
+    shoot.mockClear();
+    await ext.start({ forceOcr: true });
+    const picture = 'data:image/jpeg;base64,P';
+    await ext.page('', {
+      screenshot: picture,    // in reply to being asked what the page looks like
+      images: [{ filename: 'screenshot.jpg', b64: picture, alt: '', is_screenshot: true }],
+    });
+    await settled(() => expect(server.pages).toHaveLength(1));
+    expect(shoot).not.toHaveBeenCalled();
+    expect(server.pages[0].images).toHaveLength(1);
+  });
+
   it('are always included with Force OCR', async () => {
     await ext.start({ forceOcr: true });
     await ext.page('Plenty of ordinary text. '.repeat(10));
