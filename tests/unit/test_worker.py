@@ -815,6 +815,63 @@ class TestSweepOrphanedTempFiles:
 # GPU memory cleanup tests (Epic 21.4)
 # ============================================================
 
+class TestMarkerTimeLimit:
+    @pytest.mark.parametrize('task,hard,soft', [
+        ('convert_with_marker', 1200, 1140),
+        ('convert_with_hybrid', 1200, 1140),
+        ('convert_with_marker_slm', 1500, 1380),
+    ])
+    def test_defaults_are_unchanged(self, task, hard, soft):
+        t = getattr(tasks, task)
+        assert (t.time_limit, t.soft_time_limit) == (hard, soft)
+
+
+    JOB = '12345678-1234-4234-8234-123456789abc'
+
+    @pytest.mark.parametrize('task,exc,marked', [
+        ('convert_with_marker', tasks.TimeLimitExceeded(1200), True),
+        ('convert_with_marker', ValueError('other failures are handled in the task'), False),
+        ('extract_slm_metadata', tasks.TimeLimitExceeded(300), False),
+    ])
+    def test_only_a_killed_conversion_is_marked_failed(self, task, exc, marked):
+        with patch('tasks.update_job_metadata') as update, patch('tasks.fire_webhook') as hook, \
+                patch('tasks.redis_client'):
+            tasks._fail_job_killed_by_time_limit(
+                sender=getattr(tasks, task), exception=exc, args=[self.JOB])
+        assert update.called is marked and hook.called is marked
+        if marked:
+            job_id, data = update.call_args.args
+            assert (job_id, data['status']) == (self.JOB, 'FAILURE')
+            assert '20-minute time limit' in data['error']
+
+
+    def test_soft_limit_gives_a_readable_error(self):
+        pdf = MagicMock()
+        pdf.PdfConverter.return_value.side_effect = tasks.conversion.SoftTimeLimitExceeded()
+        with patch('tasks.get_model_dict', return_value={}), \
+                patch.dict(sys.modules, {'marker.converters.pdf': pdf}), \
+                pytest.raises(RuntimeError, match='exceeded the time limit'):
+            tasks.conversion._run_marker('in.pdf', {})
+
+
+class TestMarkerMode:
+    """MARKER_MODE reaches PdfConverter; unset leaves the choice to Marker."""
+
+    @pytest.mark.parametrize('mode,expected', [
+        (None, {'force_ocr': False}),
+        ('balanced', {'force_ocr': False, 'mode': 'balanced'}),
+    ])
+    def test_mode_is_passed_only_when_configured(self, mode, expected):
+        options = {'force_ocr': False}
+        pdf = MagicMock()
+        with patch.object(tasks.app_settings, 'marker_mode', mode), \
+                patch('tasks.get_model_dict', return_value={}), \
+                patch.dict(sys.modules, {'marker.converters.pdf': pdf}):
+            tasks.conversion._run_marker('in.pdf', options)
+        assert pdf.PdfConverter.call_args.kwargs['config'] == expected
+        assert options == {'force_ocr': False}
+
+
 class TestShutdownMarkerModels:
     """shutdown_marker_models() — released on worker exit, never per task."""
 

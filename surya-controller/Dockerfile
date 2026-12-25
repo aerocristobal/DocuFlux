@@ -11,7 +11,7 @@ WORKDIR /app
 COPY surya-controller/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY surya-controller/main.py ./main.py
+COPY surya-controller/main.py surya-controller/engines.py ./
 COPY shared/surya_state.py ./surya_state.py
 
 # Non-root; the controller only talks TCP to docker-socket-proxy and Redis.

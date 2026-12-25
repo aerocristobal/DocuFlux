@@ -5,6 +5,7 @@ import time
 import requests
 import logging
 from celery import Celery
+from celery.exceptions import TimeLimitExceeded
 from celery.signals import task_prerun, task_postrun, worker_shutdown
 from flask_socketio import SocketIO
 
@@ -109,6 +110,27 @@ def _handle_task_failure(sender=None, task_id=None, exception=None,
         logging.info("Task %s (%s) added to DLQ", task_id, entry['task_name'])
     except Exception as e:
         logging.error("Failed to write to DLQ: %s", e)
+
+@_task_failure_signal.connect
+def _fail_job_killed_by_time_limit(sender=None, exception=None, args=None, **_kwargs):
+    """Mark a conversion FAILURE when Celery kills it at its hard time limit.
+
+    The killed process cannot do this itself, so the job would otherwise stay
+    in PROCESSING. This signal runs in the parent process.
+    """
+    if not isinstance(exception, TimeLimitExceeded) or not args:
+        return
+    if not sender.name.startswith('tasks.convert_') or not is_valid_uuid(args[0]):
+        return
+    job_id = args[0]
+    error = f'Conversion stopped: it exceeded the {sender.time_limit // 60}-minute time limit.'
+    try:
+        update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()),
+                                     'error': error, 'progress': '0', 'stage': 'Failed'})
+        redis_client.expire(f"job:{job_id}", 600)
+        fire_webhook(job_id, 'FAILURE', {'error': error})
+    except Exception as e:
+        logging.error("Failed to record the time limit for job %s: %s", job_id, e)
 
 # Redis metadata client (DB 1) — Sentinel-aware when REDIS_SENTINEL_HOSTS is set
 if app_settings.redis_sentinel_hosts:

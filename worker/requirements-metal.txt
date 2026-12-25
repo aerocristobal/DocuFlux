@@ -1,0 +1,34 @@
+# Apple Silicon worker requirements
+# Full Marker client without CUDA. The OCR model runs on the macOS host, so this
+# image needs torch only for Marker's small CPU helper models. worker/Dockerfile
+# installs torch and torchvision from PyTorch's CPU index before this file.
+
+celery==5.3.4
+# kombu 5.7 requires redis>=6.1, which conflicts with the redis pin below.
+kombu==5.6.2
+redis==5.0.1
+requests==2.33.0
+flask==3.1.3
+flask-socketio==5.3.6
+gevent==23.9.1
+gevent-websocket==0.10.1
+prometheus-client==0.19.0
+cryptography==50.0.1
+
+# config.py imports pydantic_settings at module scope and worker/tasks/__init__.py
+# imports config, so the worker cannot start without it.
+pydantic-settings==2.2.1
+# shared/storage.py imports boto3 when STORAGE_BACKEND=s3.
+boto3>=1.34.0
+
+# Story 2.1a/2.1b: Tesseract OCR bindings + PDF rasterisation. worker/tasks/conversion.py
+# imports these for the engine=ocr path, which is routed to the default/high_priority
+# queues — a GPU worker subscribed to those queues needs them too.
+pytesseract==0.3.13
+pdf2image==1.17.0
+
+# Keep in step with requirements-true.txt.
+marker-pdf[full]==2.0.0
+
+# SLM support, CPU only. No arm64 Linux wheel is published; compiles from source.
+llama-cpp-python

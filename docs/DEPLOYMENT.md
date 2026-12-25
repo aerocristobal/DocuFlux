@@ -68,6 +68,39 @@ Environment variables are managed via `docker-compose.yml`. For production, it i
     ```
     *Note: each scaled worker is a thin Marker client, so worker memory stays modest — but all workers share the single `surya-vlm` inference server, so inference throughput and VRAM are the bottleneck for concurrent AI jobs. Stick to 1 GPU worker for AI tasks or size the server accordingly.*
 
+## Apple Silicon Macs
+
+Docker on macOS cannot reach the Apple GPU. `scripts/run-mac.sh` therefore runs the OCR model and `surya-controller` directly on the Mac and everything else in containers (`docker-compose.mac.yml`).
+
+**Requirements:** an Apple Silicon Mac with at least 16 GB of memory (tested on an M1 Max with 32 GB), Docker Desktop with Compose 2.24+, Python 3.11+, and `brew install llama.cpp`.
+
+```bash
+# Must be set: REDIS_PASSWORD, SECRET_KEY, MASTER_ENCRYPTION_KEY, CELERY_SIGNING_KEY, MCP_SECRET
+op run --env-file=<file> -- ./scripts/run-mac.sh
+```
+
+The first run builds the images and downloads about 1.5 GB of weights. The app opens on `http://localhost:5080`, because AirPlay uses port 5000. Keep the terminal open: Ctrl-C stops the OCR engine and prints the command that stops the containers. On-demand loading, idle unload and the dashboard controls work as they do on NVIDIA.
+
+### Speed and limits
+
+Measured on an M1 Max with llama.cpp: about 8 seconds per page for digital PDFs and 12 to 28 for dense scans. Marker jobs are stopped after `MARKER_TIME_LIMIT_SECONDS` (45 minutes here), so `MAX_MARKER_PAGES` defaults to 90, which fits even dense scans. Raise the page limit if your documents are light. Jobs run one at a time, so a longer limit also means a stuck job blocks the queue for longer. `MARKER_MODE=fast` is quicker for digital PDFs, but uses the OCR model only where a page has no usable text.
+
+If the engine does not start, check `~/.cache/docuflux/llama-server.log`.
+
+### External inference server (beta, optional)
+
+By default the Mac uses llama.cpp and never contacts another model server. You can opt in to using an [oMLX](https://github.com/jundot/omlx) server you already run. This is beta: it may change, and it is not recommended for documents you rely on.
+
+| `SURYA_ENGINE` | Behavior |
+|---|---|
+| `llamacpp` (default) | Official GGUF weights, run by a `llama-server` that the controller starts and stops |
+| `auto` (beta) | Uses oMLX if it is running, has the model and reads a test page correctly. Otherwise uses llama.cpp and says why |
+| `omlx` (beta) | Your oMLX server, or an error if it is not usable |
+
+Set `OMLX_API_KEY` and place an MLX build of `surya-ocr-2` in a folder named `surya-ocr-2` in oMLX's model directory. Only that model is loaded and unloaded; oMLX itself is never stopped.
+
+> **oMLX 0.8.9 does not pass the test page.** Its transformers version decodes this model's accented characters incorrectly, and some pages come back empty. Until an oMLX update fixes this, `auto` uses llama.cpp and `omlx` stops with an error.
+
 ## Security Considerations
 - **Network**: The service listens on port `5000` by default. It is recommended to put this behind a reverse proxy (Nginx/Caddy) with SSL termination. The `docker-compose.cloudflare.yml` tunnel overlay was removed; if you use Cloudflare Tunnel, run `cloudflared` yourself (see `deploy/cloudflare/` and the deprecated [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md)). Set `SESSION_COOKIE_SECURE=true` and `BEHIND_PROXY=true` behind HTTPS.
 - **Redis transport**: Redis is on the internal Docker network only, password-protected, plaintext by default. For TLS use the opt-in `docker-compose.tls.yml` overlay (see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)); note it currently covers `web`, `worker` and `beat` but not `worker-light` or `surya-controller`.
