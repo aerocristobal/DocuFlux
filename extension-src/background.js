@@ -6,7 +6,7 @@
  */
 
 /* global ext, DELIVERY_ALARM, AUTO_ALARM, storageGet, storageSet, getSession, updateSession,
-   getClientId, getServerUrl, createSession, enqueuePage, finishSession, clearSession, deliver,
+   getClientId, getServerUrl, forgetFoundServer, createSession, enqueuePage, finishSession, clearSession, deliver,
    refreshAssembly, removePage, apiRequest, readPage, thumbnailOf, startAutoCapture, stopAutoCapture, endAuto, runAuto, accessNeeded, autoSettingsFor, saveSiteSettings, importScripts */
 
 // Firefox loads these from the manifest instead.
@@ -496,6 +496,7 @@ async function handleMessage(message, sender) {
       const serverUrl = await getServerUrl();
       const health = await apiRequest(serverUrl, '/api/v1/capture/health').catch(() => null);
       const ok = !!health;
+      if (!ok) forgetFoundServer();
       if (ok && (await getSession())?.deliveryError) deliver();
       return { serverUrl, ok, gpuOcr: !!health?.gpu_ocr };
     }

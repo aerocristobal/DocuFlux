@@ -234,6 +234,8 @@ node scripts/build-extension.js
 - **Chrome**: `chrome://extensions` → Developer mode → Load unpacked → `dist/chrome`
 - **Firefox**: `about:debugging` → This Firefox → Load Temporary Add-on → `dist/firefox/manifest.json`, or `scripts/install-firefox-extension.sh` for a permanent install
 
+The extension finds a local DocuFlux on port 5000, or 5080 on a Mac. For any other address, open the side panel, click the server status at the bottom and enter it.
+
 Open a page and choose **Capture this page**, or **Auto-capture** to turn pages until the end. The side panel lists recent pages and holds the settings. **Read them with** chooses the OCR engine for pages that are pictures: the GPU keeps figures and tables, Basic is quicker and keeps text only. Shortcuts: `Alt+Shift+C` captures the page, `Alt+Shift+A` starts or stops auto-capture, `Alt+Shift+D` opens the popup.
 
 ### Browser Extension Capture API
