@@ -260,8 +260,9 @@ def test_marker_batches_run_inside_a_surya_session(stack, monkeypatch):
     with patch.object(tasks, 'get_model_dict', return_value={}):
         work(stack)
     session.assert_called()
-    config = sys.modules['marker.converters.pdf'].PdfConverter.call_args.kwargs['config']
-    assert config['IgnoreTextProcessor_common_element_min_blocks'] > web_app.app_settings.max_capture_pages
+    options = sys.modules['marker.converters.pdf'].PdfConverter.call_args.kwargs
+    assert options['renderer'] == 'tasks.marker_renderer.CaptureRenderer'
+    assert options['config']['IgnoreTextProcessor_common_element_min_blocks'] > web_app.app_settings.max_capture_pages
     assert 'marker text' in output(stack, job)
 
 
@@ -314,6 +315,20 @@ def test_assembly_gives_up_on_a_lost_batch_and_says_so(stack, tesseract, monkeyp
     work(stack)
     assert 'Batch 0 failed' in output(stack, job)
     assert '1 batch' in stack.redis.hget(f'job:{job}', 'batch_warnings')
+
+
+def test_the_header_survives_any_title(stack):
+    import yaml
+    title = 'Unbundling: APIs, "Optionality" & #1 – a \\ Café'
+    sid, job = start(stack, title=title, source_url='https://a.test/?q=1#x')
+    add(stack, sid, text='Typed text that is long enough to be used as it is. ' * 2)
+    finish(stack, sid)
+    work(stack)
+    name, = [f for f in stack.storage.list_files(job, folder='output') if f.endswith('.md')]
+    header = yaml.safe_load(output(stack, job, name).split('---')[1])
+    # The route escapes HTML in titles, so compare with what the session holds.
+    stored = stack.redis.hget(f'capture:session:{sid}', 'title')
+    assert header == {'title': stored, 'source': 'https://a.test/?q=1#x', 'pages': 1}
 
 
 # ── order, duplicates, concurrency ────────────────────────────────────────────

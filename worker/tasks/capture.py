@@ -245,7 +245,9 @@ def _ocr_images(pil_images, job_id):
     pil_images[0].save(pdf_buf, format='PDF', save_all=True, append_images=pil_images[1:], resolution=150)
     pdf_buf.seek(0)
     with _surya.inference_session(job_id, job_id):
-        converter = PdfConverter(artifact_dict=_pkg.get_model_dict(), config=MARKER_CONFIG)
+        converter = PdfConverter(
+            artifact_dict=_pkg.get_model_dict(), config=MARKER_CONFIG,
+            renderer='tasks.marker_renderer.CaptureRenderer')
         rendered = converter(pdf_buf)
     markdown, _, images = text_from_rendered(rendered)
     return markdown, images or {}, (converter, rendered)
@@ -501,7 +503,9 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
             parts = renderer.render(pages)
             image_count = renderer.image_count
 
-        front_matter = f"---\ntitle: {title}\nsource: {source_url}\npages: {len(pages)}\n---\n\n"
+        # JSON strings are valid YAML; bare ones are not once a title holds a colon.
+        quoted_title, quoted_source = (json.dumps(v, ensure_ascii=False) for v in (title, source_url))
+        front_matter = f"---\ntitle: {quoted_title}\nsource: {quoted_source}\npages: {len(pages)}\n---\n\n"
         merged_content = front_matter + "\n\n---\n\n".join(parts)
 
         _pkg.update_job_metadata(job_id, {'progress': '85'})
