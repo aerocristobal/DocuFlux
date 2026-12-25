@@ -20,6 +20,11 @@ Feature: Capturing a document from an authenticated web reader
     When I submit a page to it
     Then the page is refused as a conflict
 
+  Scenario: Pages cannot be removed from a session that has finished
+    Given a capture session that has already finished
+    When I remove a page from it
+    Then the page is refused as a conflict
+
   Scenario: Pages cannot be added to a session that never existed
     Given no such capture session
     When I submit a page to it

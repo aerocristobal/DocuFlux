@@ -12,7 +12,7 @@ const json = (status, body) => ({ ok: status < 400, status, json: async () => bo
 /** Follows the real server's rules: pages are deduplicated by page_sequence, and so on. */
 function fakeServer() {
   const server = {
-    pages: [], uploads: [], sessions: 0, finished: 0, requests: [], down: false, loseResponses: 0,
+    pages: [], removed: [], uploads: [], sessions: 0, finished: 0, requests: [], down: false, loseResponses: 0,
     refuse: null, job: { job_status: 'processing', progress: 40 }, onRequest: null,
     async fetch(url, options = {}) {
       if (url.startsWith('data:')) return { blob: async () => url };
@@ -27,6 +27,13 @@ function fakeServer() {
     handle(pathname, options) {
       if (pathname.endsWith('/sessions')) {
         return json(201, { session_id: `s${++server.sessions}`, job_id: 'job', max_pages: 500 });
+      }
+      const removal = pathname.match(/\/pages\/(\d+)$/);
+      if (removal) {
+        const at = server.pages.findIndex(p => p.page_sequence === Number(removal[1]));
+        if (at >= 0) server.pages.splice(at, 1);
+        server.removed.push(Number(removal[1]));
+        return json(200, { status: at >= 0 ? 'removed' : 'absent', page_count: server.pages.length });
       }
       if (server.refuse) return json(server.refuse, { error: 'Refused' });
       if (pathname.endsWith('/images')) {
@@ -111,7 +118,8 @@ function startExtension() {
 function resetBrowser() {
   stopExtension();
   for (const e of [chrome.runtime.onMessage, chrome.runtime.onConnect, chrome.alarms.onAlarm,
-    chrome.tabs.onRemoved, chrome.permissions.onAdded, chrome.storage.onChanged]) e._clear();
+    chrome.tabs.onRemoved, chrome.permissions.onAdded, chrome.storage.onChanged,
+    chrome.commands.onCommand, chrome.contextMenus.onClicked]) e._clear();
   chrome.storage.local._clear();
   chrome.storage.session._clear();
   chrome.alarms._set.clear();

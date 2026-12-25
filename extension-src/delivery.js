@@ -21,8 +21,9 @@ const OUTBOX_STORE = 'pending_pages';
 const SEPARATE_UPLOAD_THRESHOLD_KB = 500;
 const DELIVERY_ALARM = 'docuflux-deliver';
 const REQUEST_TIMEOUT_MS = 25000;   // under the 30 s after which Chrome stops an idle worker
-const RETRY_BASE_MS = 1000;
-const RETRY_MAX_MS = 60000;
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 30000;
+const RECENT_PAGES = 5;
 
 // ─── Storage ─────────────────────────────────────────────────────────────────
 
@@ -231,6 +232,8 @@ async function createSession({ title, toFormat, sourceUrl, forceOcr }) {
     pageCount: 0,              // captured so far, delivered or not
     pending: 0,                // of those, still waiting to be delivered
     deliveryError: null,       // { message, blocked }: why pages are waiting
+    recent: [],                // the latest pages, newest first, to show the user
+    lastSeen: null,            // what the last page captured by hand looked like
   };
   await exclusive(() => storageSet({ activeSession: session }));
   return session;
@@ -240,7 +243,7 @@ async function createSession({ title, toFormat, sourceUrl, forceOcr }) {
  * Store a page and return at once; delivery happens in the background. alsoChange(session)
  * returns further changes to save in the same write as the page count.
  */
-async function enqueuePage(pageData, alsoChange = () => ({})) {
+async function enqueuePage({ thumbnail, ...pageData }, alsoChange = () => ({})) {
   const session = await exclusive(async () => {
     const current = await getSession();
     if (!current) throw new Error('Start a capture first');
@@ -250,16 +253,61 @@ async function enqueuePage(pageData, alsoChange = () => ({})) {
       throw new Error(`This capture has reached the server's limit of ${current.maxPages} pages`);
     }
     Object.assign(current, alsoChange(current));   // may throw, to call the whole thing off
-    await addToOutbox({
+    const sequence = await addToOutbox({
       sessionId: current.sessionId, serverUrl: current.serverUrl, pageData, addedAt: Date.now(),
     });
     current.pageCount += 1;
+    current.recent = [
+      { sequence, snippet: snippetOf(pageData.text), thumbnail: thumbnail || null },
+      ...(current.recent || []),
+    ].slice(0, RECENT_PAGES);
     current.pending = await pendingCount(current.sessionId);
     await storageSet({ activeSession: current });
     return current;
   });
   deliver();
   return { page_count: session.pageCount, pending: session.pending };
+}
+
+/** The opening words of a page, without its Markdown. */
+function snippetOf(markdown) {
+  return (markdown || '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_`>|~]+|^[-\s]+$/gm, '').replace(/\s+/g, ' ').trim().slice(0, 100);
+}
+
+/**
+ * Remove a captured page. Takes its turn with delivery, so the page is never on its way to
+ * the server at the time.
+ */
+function removePage(sequence) {
+  const removal = (_delivering || Promise.resolve()).then(async () => {
+    const session = await getSession();
+    if (!session) throw new Error('No capture in progress');
+    const { sessionId } = session;
+    const row = await outboxRequest('readonly', s => s.get(sequence));
+    // Once sending has been tried the server may have the page, whatever the reply was.
+    if (!row || sequence <= (session.lastTried || 0)) {
+      const base = session.serverUrl || await getServerUrl();
+      try {
+        await apiRequest(base, `/api/v1/capture/sessions/${sessionId}/pages/${sequence}`, { method: 'DELETE' });
+      } catch (e) {
+        if (!row || e.transient) throw e;
+      }
+    }
+    if (row) await removeFromOutbox(sequence);
+    return updateWithCount(sessionId, s => ({
+      pageCount: s.pageCount - 1,
+      recent: s.recent.filter(p => p.sequence !== sequence),
+      deliveryError: null,
+      // It may be wanted again, so forget having seen the page that was last.
+      ...(s.recent[0]?.sequence === sequence
+        ? { lastSeen: null, auto: s.auto && { ...s.auto, lastPage: null } } : {}),
+    }));
+  });
+  _delivering = removal.catch(() => {});
+  deliver();
+  return removal;
 }
 
 /**
@@ -296,7 +344,7 @@ async function clearSession() {
 
 let _delivering = null;
 let _retryTimer = null;
-let _failures = 0;
+let _failingSince = null;
 
 /** Start delivering unless already under way. Safe to call at any time, from anywhere. */
 function deliver({ retryBlocked = false } = {}) {
@@ -320,11 +368,12 @@ async function deliverPending(retryBlocked) {
     while ((row = await nextPending(sessionId))) {
       // Set before sending: if the browser stops this script mid-request, this restarts it.
       await ext.alarms.create(DELIVERY_ALARM, { delayInMinutes: 0.5 });
+      await updateSession(sessionId, { lastTried: row.sequence });
       const page = { ...row.pageData };
       page.images = await uploadLargeImages(base, sessionId, page.images);
       await apiPost(base, `${path}/pages`, { ...page, page_sequence: row.sequence });
       await removeFromOutbox(row.sequence);
-      _failures = 0;
+      _failingSince = null;
       session = await updateWithCount(sessionId, { deliveryError: null });
       if (!session) return;   // cleared meanwhile
     }
@@ -335,7 +384,7 @@ async function deliverPending(retryBlocked) {
       if (await pendingCount(sessionId)) return deliverPending(retryBlocked);
       await finishOnServer(session, base, path);
     }
-    _failures = 0;
+    _failingSince = null;
     await ext.alarms.clear(DELIVERY_ALARM);
   } catch (e) {
     const transient = !(e instanceof ApiError) || e.transient;
@@ -349,7 +398,7 @@ function updateWithCount(sessionId, changes) {
   return exclusive(async () => {
     const session = await getSession();
     if (session?.sessionId !== sessionId) return null;
-    Object.assign(session, changes, { pending: await pendingCount(sessionId) });
+    Object.assign(session, typeof changes === 'function' ? changes(session) : changes, { pending: await pendingCount(sessionId) });
     await storageSet({ activeSession: session });
     return session;
   });
@@ -367,7 +416,9 @@ async function finishOnServer(session, base, path) {
 }
 
 function scheduleRetry() {
-  const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** _failures++);
+  // By how long it has been failing, not how often: each page captured meanwhile also tries.
+  _failingSince ??= Date.now();
+  const delay = Math.min(RETRY_MAX_MS, Math.max(RETRY_MIN_MS, (Date.now() - _failingSince) / 2));
   _retryTimer = setTimeout(deliver, delay);
   // The timer dies with the worker; the alarm wakes it again. 30 s is Chrome's minimum.
   ext.alarms.create(DELIVERY_ALARM, { delayInMinutes: Math.max(0.5, delay / 60000) });
@@ -407,6 +458,6 @@ if (typeof module !== 'undefined') {
     ext, DEFAULT_SERVER_URL, OUTBOX_DB_NAME, OUTBOX_DB_VERSION, OUTBOX_STORE, SEPARATE_UPLOAD_THRESHOLD_KB,
     DELIVERY_ALARM, storageGet, storageSet, exclusive, getSession, updateSession, generateId,
     getClientId, getServerUrl, openOutboxDB, addToOutbox, pendingCount, ApiError, base64SizeKB,
-    createSession, enqueuePage, finishSession, clearSession, deliver, refreshAssembly, apiRequest,
+    createSession, enqueuePage, removePage, finishSession, clearSession, deliver, refreshAssembly, apiRequest,
   };
 }

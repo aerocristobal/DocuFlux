@@ -15,7 +15,7 @@
  */
 
 /* global ext, generateId, getSession, updateSession, enqueuePage, finishSession, storageGet, storageSet, sendToTab,
-   captureScreenshot, TabHiddenError, capturePage, siteProfile, clickNextInFrame, pressRightInFrame, readFrameText */
+   captureScreenshot, requireVisible, TabHiddenError, capturePage, blobToDataUrl, siteProfile, clickNextInFrame, pressRightInFrame, readFrameText */
 
 const AUTO_ALARM = 'docuflux-auto';
 const TURN_ATTEMPTS = 3;
@@ -39,6 +39,7 @@ async function startAutoCapture(tabId, url, settings) {
   await saveSiteSettings(hostname, settings);
   // Starting again after a stop: the page still showing may already be saved.
   const last = session.auto?.origin === origin ? session.auto : null;
+  const lastPage = session.lastSeen || last?.lastPage || null;
   const auto = {
     id: generateId(),
     tabId,
@@ -53,8 +54,8 @@ async function startAutoCapture(tabId, url, settings) {
     phase: 'capture',
     pages: 0,           // saved by this run
     attempts: 0,        // at turning the current page
-    lastPage: last?.lastPage || null,     // what the last saved page looked like
-    visited: last?.visited || [],
+    lastPage,           // what the last saved page looked like
+    visited: [...new Set([...last?.visited || [], ...lastPage ? [lastPage.url.split('#')[0]] : []])],
     byLink: false,      // the page is being turned by loading another address
     message: null,
   };
@@ -156,6 +157,7 @@ async function captureStep(session) {
     ? {
       url: page.url, title: page.title, text: '', extraction_method: 'screenshot',
       images: [{ filename: 'screenshot.jpg', b64: page.screenshot, alt: '', is_screenshot: true }],
+      thumbnail: await thumbnailOf(page.screenshot),
     }
     : await capturePage(auto.tabId, forceOcr);
   const place = {
@@ -170,7 +172,7 @@ async function captureStep(session) {
   };
   await enqueuePage(pageData, s => {
     if (!isCurrent(s, auto)) throw new Error('Stopped');
-    return { auto: place };
+    return { auto: place, lastSeen: null };
   });
 
   if (place.pages >= auto.maxPages) return `Stopped at your limit of ${auto.maxPages} pages`;
@@ -260,7 +262,7 @@ async function turnPage(auto) {
  */
 async function readPage(auto) {
   const page = await sendToTab(auto.tabId, { type: 'DESCRIBE_PAGE' });
-  if (new URL(page.url).origin !== auto.origin) {
+  if (auto.origin && new URL(page.url).origin !== auto.origin) {
     throw new NeedsAttention(`The tab left ${new URL(auto.origin).hostname}, so capturing stopped.`);
   }
   if (siteProfile(page.url).id === 'percipio') {
@@ -271,7 +273,9 @@ async function readPage(auto) {
     page.text = text.length >= 50 ? text : null;
   }
   if (page.text) return page;
-  const screenshot = await captureScreenshot(auto.tabId);
+  // A hidden reader may not turn its pages, which would look like the end of the book.
+  if (page.screenshot) await requireVisible(auto.tabId);
+  const screenshot = page.screenshot || await captureScreenshot(auto.tabId);
   return { ...page, screenshot, pixels: await shrink(screenshot) };
 }
 
@@ -324,15 +328,30 @@ const SHRUNK_WIDTH = 320;
 const PIXEL_TOLERANCE = 32;     // of 255; ignores smoothing and compression
 const CHANGED_PIXELS = 12;      // about one changed character; less than that is a cursor
 
+async function drawSmall(dataUrl, width) {
+  const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
+  const canvas = new OffscreenCanvas(width, Math.max(1, Math.round((bitmap.height / bitmap.width) * width)));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return { canvas, ctx };
+}
+
+/** A small picture of a page for the list of recent pages, or null: never worth losing the page for. */
+async function thumbnailOf(dataUrl) {
+  try {
+    const { canvas } = await drawSmall(dataUrl, 160);
+    return await blobToDataUrl(await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.7 }));
+  } catch {
+    return null;
+  }
+}
+
 /** A small greyscale copy, as a base64 string so that it can be saved with the session. */
 async function shrink(dataUrl) {
-  const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
-  const height = Math.max(1, Math.round((bitmap.height / bitmap.width) * SHRUNK_WIDTH));
-  const ctx = new OffscreenCanvas(SHRUNK_WIDTH, height).getContext('2d', { willReadFrequently: true });
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, 0, 0, SHRUNK_WIDTH, height);
-  bitmap.close();
-  const { data } = ctx.getImageData(0, 0, SHRUNK_WIDTH, height);
+  const { canvas, ctx } = await drawSmall(dataUrl, SHRUNK_WIDTH);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
   let grey = '';
   for (let i = 0; i < data.length; i += 4) {
     grey += String.fromCharCode((data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000);

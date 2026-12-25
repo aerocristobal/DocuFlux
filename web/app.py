@@ -90,7 +90,7 @@ socketio = SocketIO(
 CORS(app, resources={r"/api/v1/capture/*": {
     "origins": app_settings.capture_allowed_origins,
     "supports_credentials": False,
-    "methods": ["GET", "POST", "OPTIONS"],
+    "methods": ["GET", "POST", "DELETE", "OPTIONS"],
     "allow_headers": ["Content-Type", "X-Client-ID"]
 }})
 Compress(app)

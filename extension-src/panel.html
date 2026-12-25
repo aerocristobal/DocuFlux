@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DocuFlux Capture</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body class="panel">
+  <main>
+    <header>
+      <h1 id="title">DocuFlux Capture</h1>
+      <p id="state" role="status"></p>
+    </header>
+
+    <div id="problem" role="alert" hidden>
+      <p id="problem-text"></p>
+      <div id="problem-actions"></div>
+    </div>
+
+    <div id="new-document" class="fields" hidden>
+      <label for="doc-title">Document title</label>
+      <input type="text" id="doc-title" maxlength="200">
+      <label for="doc-format">Format</label>
+      <select id="doc-format">
+        <option value="markdown">Markdown</option>
+        <option value="docx">Word (DOCX)</option>
+        <option value="epub3">EPUB</option>
+        <option value="html">HTML</option>
+        <option value="pdf">PDF</option>
+      </select>
+      <label for="doc-ocr">Read text from pictures of pages</label>
+      <select id="doc-ocr">
+        <option value="auto">Automatic: only when a page has no text</option>
+        <option value="always">Always: slower, for poor or hidden text</option>
+      </select>
+    </div>
+
+    <progress id="progress" max="100" aria-label="Creating the document" hidden></progress>
+
+    <div class="actions">
+      <a id="download" class="button primary" target="_blank" hidden>Download document</a>
+      <button id="capture" class="primary" hidden>Capture this page</button>
+      <button id="resume" class="primary" hidden>Resume</button>
+      <button id="auto" hidden>Auto-capture</button>
+      <button id="pause" hidden>Pause</button>
+      <button id="finish" hidden>Finish and create document</button>
+      <button id="new" hidden>Start another capture</button>
+    </div>
+    <p id="notice" role="status"></p>
+
+    <section id="recent" aria-labelledby="recent-heading" hidden>
+      <h2 id="recent-heading">Recent pages</h2>
+      <ol id="recent-list"></ol>
+    </section>
+
+    <details id="turning" hidden>
+      <summary>Page turning: <span id="turning-summary"></span></summary>
+      <div class="fields">
+        <p id="turning-found"></p>
+        <label for="method">How to turn pages on this site</label>
+        <select id="method"></select>
+        <button id="pick">Choose the Next button on the page</button>
+        <label for="delay">Wait for each page to settle</label>
+        <select id="delay">
+          <option value="400">Briefly, for fast sites</option>
+          <option value="800">Normally</option>
+          <option value="2000">Longer, for slow sites</option>
+          <option value="4000">Longest, 4 seconds</option>
+        </select>
+        <label for="max-pages">Stop after this many pages</label>
+        <input type="number" id="max-pages" min="1" max="500">
+        <label class="check"><input type="checkbox" id="finish-when-done"> Create the document at the last page</label>
+      </div>
+    </details>
+
+    <button id="discard" class="link danger" hidden>Discard this capture</button>
+  </main>
+  <footer>
+    <details>
+      <summary id="server"></summary>
+      <form id="server-form" class="fields">
+        <label for="server-url">Server address</label>
+        <input type="url" id="server-url" required>
+        <button>Save address</button>
+      </form>
+    </details>
+  </footer>
+  <script src="site-profiles.js"></script>
+  <script src="ui.js"></script>
+</body>
+</html>

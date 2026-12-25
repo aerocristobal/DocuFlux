@@ -111,6 +111,7 @@ flowchart LR
 - `delivery.js` owns the session and an IndexedDB outbox. Pages are stored first, then sent one at a time in capture order. Each keeps its `page_sequence` across retries, so the server can drop repeats. An alarm restarts delivery if the browser stops the extension. Finish waits for the outbox to empty.
 - Screenshots are taken when a page is captured, and only while its tab is showing.
 - `auto-capture.js` runs unattended capture as a saved state machine in the background script: save the page, turn it, wait for a different one. It survives page loads and shutdowns. Pages with text are compared by digest, canvas pages by a shrunken screenshot. `site-profiles.js` says how each kind of site turns pages; users can override it per site.
+- `ui.js` draws both the popup and the side panel (Chrome `side_panel`, Firefox `sidebar_action`) from the session the background script holds, so neither keeps state of its own.
 
 ### 2.7 Inter-container contracts
 

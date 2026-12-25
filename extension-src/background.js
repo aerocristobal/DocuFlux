@@ -7,7 +7,7 @@
 
 /* global ext, DELIVERY_ALARM, AUTO_ALARM, storageGet, storageSet, getSession, updateSession,
    getClientId, getServerUrl, createSession, enqueuePage, finishSession, clearSession, deliver,
-   refreshAssembly, startAutoCapture, stopAutoCapture, endAuto, runAuto, autoSettingsFor, saveSiteSettings, importScripts */
+   refreshAssembly, removePage, apiRequest, readPage, thumbnailOf, startAutoCapture, stopAutoCapture, endAuto, runAuto, accessNeeded, autoSettingsFor, saveSiteSettings, importScripts */
 
 // Firefox loads these from the manifest instead.
 if (typeof importScripts === 'function') {
@@ -38,18 +38,19 @@ class TabHiddenError extends Error {
   constructor() { super('Return to the tab being captured to continue'); }
 }
 
+async function requireVisible(tabId) {
+  const tab = await ext.tabs.get(tabId);
+  if (!tab.active) throw new TabHiddenError();
+  return tab;
+}
+
 /**
  * Screenshot a specific tab. The browser can only photograph whatever is showing in a
  * window, so check before and after: capturing the page the user switched to would put
  * something private into the document.
  */
 async function captureScreenshot(tabId) {
-  const requireVisible = async () => {
-    const tab = await ext.tabs.get(tabId);
-    if (!tab.active) throw new TabHiddenError();
-    return tab;
-  };
-  const { windowId } = await requireVisible();
+  const { windowId } = await requireVisible(tabId);
   const shoot = () => ext.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 85 });
   let dataUrl;
   try {
@@ -58,24 +59,56 @@ async function captureScreenshot(tabId) {
     // Chrome allows two screenshots a second.
     if (!/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(e.message)) throw e;
     await new Promise(r => setTimeout(r, 1000));
-    await requireVisible();
+    await requireVisible(tabId);
     dataUrl = await shoot();
   }
-  await requireVisible();
+  await requireVisible(tabId);
   return dataUrl;
 }
 
 /** Read the page showing in a tab, with a screenshot when its text cannot be read. */
 async function capturePage(tabId, forceOcr) {
   const { needs_screenshot: needsScreenshot, ...page } = await sendToTab(tabId, { type: 'CAPTURE_PAGE' });
-  // Taken now, never at delivery time, when the tab may show something else.
-  if (needsScreenshot || forceOcr) {
+  const supplied = page.images?.find(i => i.is_screenshot);
+  if (supplied) {
+    page.thumbnail = await thumbnailOf(supplied.b64);
+  } else if (needsScreenshot || forceOcr) {
+    // Taken now, never at delivery time, when the tab may show something else.
+    const screenshot = await captureScreenshot(tabId);
     page.images = [
-      { filename: 'screenshot.jpg', b64: await captureScreenshot(tabId), alt: '', is_screenshot: true },
+      { filename: 'screenshot.jpg', b64: screenshot, alt: '', is_screenshot: true },
       ...(page.images || []),
     ];
+    if (needsScreenshot) page.thumbnail = await thumbnailOf(screenshot);
   }
   return page;
+}
+
+/** Capture the page in a tab, starting a new document if there is none under way. */
+async function captureTab(tabId, details = {}) {
+  let session = await getSession();
+  if (!session || session.status === 'done') session = await startDocument(tabId, details);
+  const page = await capturePage(tabId, session.forceOcr);
+  // So that auto-capture, if started here next, does not save this page again.
+  const seen = await readPage({ tabId }).catch(() => null);
+  const lastSeen = seen && { url: seen.url, text: seen.text, pixels: seen.pixels };
+  return { ...await enqueuePage(page, () => ({ lastSeen })), skipped_image_count: page.skipped_image_count || 0 };
+}
+
+/** Begin a document, named after the page and in the format last used unless told otherwise. */
+async function startDocument(tabId, { title, toFormat, forceOcr } = {}) {
+  const page = await sendToTab(tabId, { type: 'DESCRIBE_PAGE' });
+  const { preferences } = await storageGet({ preferences: { toFormat: 'markdown', forceOcr: false } });
+  const choice = { toFormat: toFormat ?? preferences.toFormat, forceOcr: forceOcr ?? preferences.forceOcr };
+  await storageSet({ preferences: choice });
+  return createSession({ title: title || page.title || 'Captured document', sourceUrl: page.url, ...choice });
+}
+
+/** Start auto-capture, along with a document to put the pages in if need be. */
+async function beginAuto({ tabId, url, settings, details }) {
+  const session = await getSession();
+  if (!session || session.status === 'done') await startDocument(tabId, details);
+  return startAutoCapture(tabId, url, settings);
 }
 
 // ─── Images from other origins ────────────────────────────────────────────────
@@ -399,11 +432,17 @@ async function handleMessage(message, sender) {
     case 'CREATE_SESSION':
       return createSession(message);
 
-    case 'CAPTURE_TAB': {
-      const session = await getSession();
-      const page = await capturePage(message.tabId, session?.forceOcr);
-      return { ...await enqueuePage(page), skipped_image_count: page.skipped_image_count || 0 };
-    }
+    case 'CAPTURE_TAB':
+      return captureTab(message.tabId, message.details);
+
+    case 'REMOVE_PAGE':
+      return removePage(message.sequence);
+
+    case 'SAVE_SITE_SETTINGS':
+      return saveSiteSettings(new URL(message.url).hostname, message.settings);
+
+    case 'FIND_NEXT':
+      return sendToTab(message.tabId, { type: 'FIND_NEXT' });
 
     case 'PREPARE_AUTO_CAPTURE':
       // Asking for site access can close the popup, so what to start is kept here.
@@ -412,7 +451,7 @@ async function handleMessage(message, sender) {
 
     case 'START_AUTO_CAPTURE':
       await ext.storage.session.remove('preparedAuto');
-      return startAutoCapture(message.tabId, message.url, message.settings);
+      return beginAuto(message);
 
     case 'STOP_AUTO_CAPTURE':
       await stopAutoCapture();
@@ -444,6 +483,17 @@ async function handleMessage(message, sender) {
     case 'FINISH_SESSION':
       await stopAutoCapture();
       return finishSession({ skipWaiting: message.skipWaiting });
+
+    case 'RETRY_DELIVERY':
+      await deliver({ retryBlocked: true });
+      return getSession();
+
+    case 'CHECK_SERVER': {
+      const serverUrl = await getServerUrl();
+      const ok = await apiRequest(serverUrl, '/api/v1/capture/health').then(() => true, () => false);
+      if (ok && (await getSession())?.deliveryError) deliver();
+      return { serverUrl, ok };
+    }
 
     case 'GET_SESSION':
       return getSession();
@@ -569,6 +619,33 @@ ext.storage.onChanged.addListener((changes, area) => {
   }
 });
 
+// ─── Shortcuts and the right-click menu ───────────────────────────────────────
+
+/** Do something asked for without the extension's own pages, and report any problem. */
+async function runCommand(command, tab) {
+  try {
+    if (command === 'capture-page') await captureTab(tab.id);
+    if (command === 'toggle-auto') {
+      if ((await getSession())?.auto?.state === 'running') {
+        await stopAutoCapture();
+        return;
+      }
+      const { siteSettings } = await storageGet({ siteSettings: {} });
+      const settings = autoSettingsFor(tab.url, siteSettings);
+      const origins = accessNeeded(tab.url, settings.method);
+      if (origins.length && !await ext.permissions.contains({ origins })) {
+        throw new Error('The first time on a site, start auto-capture from the DocuFlux button so that it can ask for access.');
+      }
+      await beginAuto({ tabId: tab.id, url: tab.url, settings });
+    }
+  } catch (e) {
+    notify('Nothing was captured', e.message);
+  }
+}
+
+ext.commands.onCommand.addListener(runCommand);
+ext.contextMenus.onClicked.addListener((info, tab) => runCommand(info.menuItemId, tab));
+
 // ─── Wake-up ──────────────────────────────────────────────────────────────────
 
 ext.alarms.onAlarm.addListener(alarm => {
@@ -584,7 +661,10 @@ ext.permissions.onAdded.addListener(async () => {
 });
 // Registered so the browser starts this script at all; deliver() below does the work.
 ext.runtime.onStartup.addListener(() => {});
-ext.runtime.onInstalled.addListener(() => {});
+ext.runtime.onInstalled.addListener(async () => {
+  await ext.contextMenus.removeAll();
+  ext.contextMenus.create({ id: 'capture-page', title: 'Capture this page', contexts: ['page', 'selection', 'image', 'link'] });
+});
 ext.tabs.onRemoved.addListener(id => {
   ext.storage.session.remove(percipioCacheKey(id));
   getSession().then(session => {

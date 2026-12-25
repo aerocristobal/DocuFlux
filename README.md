@@ -222,6 +222,20 @@ curl -X POST http://localhost:5000/api/v1/webhooks \
 # {"job_id": "...", "status": "SUCCESS", "download_url": "/api/v1/download/..."}
 ```
 
+### Browser Extension
+
+Captures pages you are signed in to, such as Kindle Cloud Reader, Percipio, articles and docs, into one document. Needs Chrome 120+ or Firefox 128+.
+
+```bash
+npm ci --prefix extension-src && npm install -g web-ext
+node scripts/build-extension.js
+```
+
+- **Chrome**: `chrome://extensions` → Developer mode → Load unpacked → `dist/chrome`
+- **Firefox**: `about:debugging` → This Firefox → Load Temporary Add-on → `dist/firefox/manifest.json`, or `scripts/install-firefox-extension.sh` for a permanent install
+
+Open a page and choose **Capture this page**, or **Auto-capture** to turn pages until the end. The side panel lists recent pages and holds the settings. Shortcuts: `Alt+Shift+C` captures the page, `Alt+Shift+A` starts or stops auto-capture, `Alt+Shift+D` opens the popup.
+
 ### Browser Extension Capture API
 
 The capture API accepts page content (screenshots + HTML) in batches from browser extensions. The CORS policy allows `chrome-extension://*` and `moz-extension://*` origins.

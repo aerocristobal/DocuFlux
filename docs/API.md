@@ -69,6 +69,7 @@ These endpoints require no authentication:
 - `POST /api/v1/capture/sessions/{id}/images` — upload images
 - `POST /api/v1/capture/sessions/{id}/finish` — finalize session
 - `GET /api/v1/capture/sessions/{id}/status` — session and job status
+- `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` — remove a page
 - `GET /api/v1/capture/health` — reachability check
 - `GET /api/v1/admin/surya` — read-only Surya lifecycle state
 - `GET /api/v1/admin/ocr-settings` — read-only OCR settings
@@ -86,6 +87,7 @@ Endpoints have per-route rate limits enforced via Redis-backed Flask-Limiter:
 | `POST /api/v1/capture/sessions/{id}/images` | 2000/hour |
 | `POST /api/v1/capture/sessions/{id}/finish` | 200/hour |
 | `GET /api/v1/capture/sessions/{id}/status` | 3600/hour |
+| `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` | 1000/hour |
 | `GET /api/v1/capture/health` | 600/hour |
 | `POST /api/v1/webhooks` | 60/hour |
 | `POST /api/v1/auth/keys` | 10/hour |
@@ -479,6 +481,16 @@ Poll a capture session and the job assembling it.
 
 ---
 
+#### DELETE /api/v1/capture/sessions/{session_id}/pages/{page_sequence}
+
+Remove a captured page. Safe to repeat, and to send before the page itself has arrived.
+
+**Success Response (200 OK)**: `{"status": "removed", "page_count": 4}`, or `"absent"` if there was no such page
+
+**Error Responses**: 404 (session not found), 409 (session not active, or the page is already being read by OCR), 503 (session busy, retry)
+
+---
+
 #### GET /api/v1/capture/health
 
 Reachability check for browser extensions, inside the capture CORS policy.
@@ -723,6 +735,13 @@ if status["status"] == "success":
 - **OpenAPI Spec**: [openapi.yaml](openapi.yaml)
 
 ## Changelog
+
+### Unreleased
+
+- `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` removes a captured page
+- `GET /api/v1/capture/health`; the session status endpoint now reports `job_status`, `progress`, `error` and `download_url`
+- Capture pages without readable text are read with OCR automatically; pages follow `page_sequence`
+- A capture whose assembly failed can be finished again
 
 ### v1.4.0 (2026-10-22)
 
