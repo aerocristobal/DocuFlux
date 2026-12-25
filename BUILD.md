@@ -36,7 +36,7 @@ docker-compose -f docker-compose.yml -f docker-compose.gpu.yml up
 ```
 - Uses worker:gpu image
 - Worker: 18GB memory (16GB VRAM + 2GB system, `docker-compose.gpu.yml`) + NVIDIA device reservation (local PDF/SLM processing)
-- Defines the shared **`surya-vlm`** inference server (vLLM image, 24GB memory, `VLLM_GPU_MEMORY_UTILIZATION=0.85`) that the worker attaches to via `SURYA_INFERENCE_URL=http://surya-vlm:8000/v1`
+- Inherits from the base file the shared **`surya-vlm`** inference server (vLLM image, 24GB memory, `VLLM_GPU_MEMORY_UTILIZATION=0.85`) that the worker attaches to via `SURYA_INFERENCE_URL=http://surya-vlm:8000/v1`
 - With the default `OCR_MODE=on_demand`, `surya-vlm` is started and stopped by **`surya-controller`** (idle unload after `SURYA_IDLE_TIMEOUT_MINUTES`, default 15), so an exited `surya-vlm` at idle is normal. The controller reaches the Docker API only through **`docker-socket-proxy`** (allowlist, isolated `control` network). See [ARCHITECTURE.md](docs/ARCHITECTURE.md) §7.3 / ADR-002a
 - Also runs `worker-light` (Pandoc/OCR/metadata/maintenance lane, no GPU)
 - Enables Marker AI PDF conversion
@@ -49,7 +49,7 @@ docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up
 - Uses worker:cpu image
 - Allocates 2GB memory
 - Disables Marker AI features
-- `surya-vlm`, `surya-controller` and `docker-socket-proxy` are disabled (profile `never`); use `OCR_MODE=cpu_only`
+- `surya-vlm`, `surya-controller` and `docker-socket-proxy` are disabled (profile `never`), and `OCR_MODE=cpu_only` is set
 - Runs on any host (no GPU needed)
 
 ## Architecture

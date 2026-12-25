@@ -4,6 +4,9 @@
 
 set -e  # Exit on error
 
+# worker/Dockerfile copies from the repo root, so that is the build context.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -81,7 +84,7 @@ docker build \
     --build-arg BUILD_GPU=${BUILD_GPU} \
     --tag ${IMAGE_TAG} \
     --file worker/Dockerfile \
-    worker/
+    .
 
 if [ $? -eq 0 ]; then
     echo ""
@@ -98,11 +101,11 @@ if [ $? -eq 0 ]; then
 
     # Build recommendations
     if [ "$BUILD_GPU" = "true" ]; then
-        echo -e "${YELLOW}To run with GPU profile:${NC}"
-        echo "  docker-compose --profile gpu up"
+        echo -e "${YELLOW}To run with the GPU overlay:${NC}"
+        echo "  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d"
     else
-        echo -e "${YELLOW}To run with CPU profile:${NC}"
-        echo "  docker-compose --profile cpu up"
+        echo -e "${YELLOW}To run with the CPU overlay:${NC}"
+        echo "  docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d"
     fi
     echo ""
 

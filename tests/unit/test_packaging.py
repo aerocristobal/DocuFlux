@@ -17,7 +17,10 @@ Run standalone (no coverage plugin, no app imports):
 import ast
 import json
 import pathlib
+import os
 import re
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -438,3 +441,66 @@ def test_mac_worker_enforces_a_time_limit_its_page_cap_fits():
     pages = int(re.search(r'MAX_MARKER_PAGES:-(\d+)', text).group(1))
     slowest_page_seconds = 28
     assert pages * slowest_page_seconds <= limit - 60
+
+
+# ── Compose overlays, as `docker compose` merges them ────────────────────────
+
+
+def _compose(overlay):
+    """The services `docker compose -f base -f overlay up` would run."""
+    if not shutil.which('docker'):
+        pytest.skip('docker is not installed')
+    env = {**os.environ, 'REDIS_PASSWORD': 'pw', 'SECRET_KEY': 's', 'MCP_SECRET': 'm'}
+    env.pop('COMPOSE_PROFILES', None)
+    out = subprocess.run(
+        ['docker', 'compose', '--env-file', os.devnull, '-f', 'docker-compose.yml',
+         '-f', f'docker-compose.{overlay}.yml', 'config', '--format', 'json'],
+        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)['services']
+
+
+_COMMON = {'redis', 'web', 'worker', 'worker-light', 'beat', 'mcp-server'}
+_GPU_ONLY = {'surya-vlm', 'surya-controller', 'docker-socket-proxy'}
+
+
+@pytest.mark.parametrize('overlay,expected', [
+    ('cpu', _COMMON), ('mac', _COMMON), ('gpu', _COMMON | _GPU_ONLY)])
+def test_overlay_starts_every_service_without_a_profile_flag(overlay, expected):
+    assert set(_compose(overlay)) == expected
+
+
+@pytest.mark.parametrize('overlay', ['cpu', 'mac', 'gpu'])
+def test_overlay_keeps_the_redis_password_and_repo_root_context(overlay):
+    for name, service in _compose(overlay).items():
+        for key, value in (service.get('environment') or {}).items():
+            if str(value).startswith('redis://'):
+                assert value.startswith('redis://:pw@'), f'{name}: {key} has no password'
+        if 'worker/Dockerfile' in (service.get('build') or {}).get('dockerfile', ''):
+            assert service['build']['context'] == str(REPO_ROOT), name
+
+
+def test_cpu_overlay_needs_no_gpu():
+    services = _compose('cpu')
+    for name, service in services.items():
+        resources = (service.get('deploy') or {}).get('resources') or {}
+        assert not (resources.get('reservations') or {}).get('devices'), name
+    for name in ('worker', 'worker-light', 'beat'):
+        assert services[name]['build']['args']['BUILD_GPU'] == 'false', name
+    for name in ('web', 'worker', 'worker-light', 'beat'):
+        assert services[name]['environment']['OCR_MODE'] == 'cpu_only', name
+
+
+def test_gpu_overlay_reserves_one_device_and_keeps_the_base_inference_server():
+    services = _compose('gpu')
+    for name in ('worker', 'surya-vlm'):
+        assert len(services[name]['deploy']['resources']['reservations']['devices']) == 1, name
+    assert services['surya-vlm']['healthcheck']['test'][1] == 'python3'
+    assert services['surya-vlm']['command'][0].startswith('vllm serve')
+    assert services['worker']['command'][-2:] == ['-Q', 'gpu']
+
+
+def test_build_script_is_executable_and_builds_from_the_repo_root():
+    script = REPO_ROOT / 'scripts' / 'build.sh'
+    assert os.access(script, os.X_OK)
+    assert re.search(r'--file worker/Dockerfile \\\n\s+\.\n', script.read_text(encoding='utf-8'))
