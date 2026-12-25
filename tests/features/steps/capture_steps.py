@@ -134,6 +134,23 @@ def _submit_page(bdd_client, ctx):
     )
 
 
+@given('a server without a GPU')
+def _no_gpu(mock_redis):
+    mock_redis.get.side_effect = lambda key: None
+    mock_redis.hgetall.side_effect = lambda key: {}
+
+
+@when('I start a capture that must use the GPU')
+def _start_gpu(bdd_client, ctx):
+    ctx['response'] = bdd_client.post('/api/v1/capture/sessions', json={'title': 'T', 'ocr_engine': 'gpu'})
+
+
+@then('I am told that the GPU is not available')
+def _gpu_refused(ctx):
+    assert ctx['response'].status_code == 409
+    assert 'GPU' in ctx['response'].get_json()['error']
+
+
 @when('I remove a page from it')
 def _remove_page(bdd_client, ctx):
     ctx['response'] = bdd_client.delete(f"/api/v1/capture/sessions/{ctx['session_id']}/pages/1")

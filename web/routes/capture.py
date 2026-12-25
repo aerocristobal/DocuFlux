@@ -26,6 +26,13 @@ capture_bp = Blueprint('capture', __name__)
 # MIN_PAGE_TEXT in worker/tasks/capture.py.
 MIN_PAGE_TEXT = 50
 
+# auto: the GPU where there is one. basic: Tesseract, which reads text but keeps no figures.
+OCR_ENGINES = ('auto', 'gpu', 'basic')
+
+# A dense page takes up to 28 s on an M1 Max and a batch is stopped after 14 minutes, part
+# of which may go on starting the engine. The Mac also reads this many pages at a time.
+GPU_BATCH_PAGES = 8
+
 
 def _session_lock(session_id):
     """Serialize changes to one session.
@@ -50,19 +57,39 @@ def _is_true(value):
     return str(value).lower() == 'true'
 
 
-def _ocr_queue():
+def _gpu_ocr_available():
+    r = _app_mod.redis_client
+    mode = surya_state.get_ocr_settings(r, _app_mod.app_settings)['mode']
+    # In 'error' the engine will not start, and each batch would wait ten minutes for it.
+    return mode != 'cpu_only' and surya_state.surya_supported(r) and surya_state.get_state(r) != 'error'
+
+
+def _ocr_queue(session_id, session_meta):
     """The queue whose worker can OCR a batch, waking the AI engine if it is used.
 
     Marker only exists on the 'gpu' worker. Without a usable GPU the batch goes to the
     light worker, which falls back to Tesseract.
     """
     r = _app_mod.redis_client
-    mode = surya_state.get_ocr_settings(r, _app_mod.app_settings)['mode']
-    if mode == 'cpu_only' or not surya_state.surya_supported(r):
+    engine = session_meta.get('ocr_engine', 'auto')
+    if engine == 'basic':
+        return 'default'
+    if not _gpu_ocr_available():
+        if engine == 'gpu':
+            # Pages read without figures beat pages not read, but the user should know.
+            r.hset(f"capture:session:{session_id}", 'gpu_lost', 'true')
         return 'default'
     surya_state.set_desired(r, 'running')
     surya_state.touch_last_used(r)
     return 'gpu'
+
+
+def _batch_pages(session_meta):
+    """How many pages to OCR in one task."""
+    size = _app_mod.app_settings.capture_batch_size
+    if session_meta.get('ocr_engine', 'auto') != 'basic' and _gpu_ocr_available():
+        return min(size, GPU_BATCH_PAGES)
+    return size
 
 
 def _send_batch(session_id, session_meta, batch_index, page_start, page_end):
@@ -78,7 +105,7 @@ def _send_batch(session_id, session_meta, batch_index, page_start, page_end):
         'tasks.process_capture_batch',
         args=[session_id, session_meta.get('job_id'), batch_index, page_start, page_end,
               _is_true(session_meta.get('force_ocr'))],
-        queue=_ocr_queue(),
+        queue=_ocr_queue(session_id, session_meta),
     )
 
 
@@ -98,7 +125,11 @@ def _queue_next_batch(session_id, session_meta, page_end):
 @_app_mod.limiter.limit("600 per hour")
 def capture_health():
     """Reachability check for the extension; inside the capture CORS rule, unlike /healthz."""
-    return jsonify({'status': 'ok', 'max_pages': _app_mod.app_settings.max_capture_pages}), 200
+    return jsonify({
+        'status': 'ok',
+        'max_pages': _app_mod.app_settings.max_capture_pages,
+        'gpu_ocr': _gpu_ocr_available(),
+    }), 200
 
 
 @capture_bp.route('/api/v1/capture/sessions', methods=['POST'])
@@ -111,6 +142,12 @@ def capture_create_session():
     to_format = data.get('to_format', 'markdown')
     source_url = sanitize_string(data.get('source_url', ''), max_length=500)
     force_ocr = data.get('force_ocr', False)
+    ocr_engine = data.get('ocr_engine')
+    if ocr_engine not in OCR_ENGINES:
+        ocr_engine = 'auto'
+    if ocr_engine == 'gpu' and not _gpu_ocr_available():
+        return jsonify({'error': 'GPU text recognition is not available on this server. '
+                                 'Choose another engine in the side panel.'}), 409
     # Validated rather than taken raw: it lands in a Redis key name below, and an
     # unbounded header would let any caller mint arbitrarily long keys.
     client_id = client_id_from_request() or 'unknown'
@@ -156,6 +193,7 @@ def capture_create_session():
         'to_format': to_format,
         'source_url': source_url,
         'force_ocr': str(force_ocr),
+        'ocr_engine': ocr_engine,
         'page_count': '0',
         'client_id': client_id,
         'job_id': job_id,
@@ -247,7 +285,7 @@ def _add_page(session_id, data, images, page_sequence):
     pipe.execute()
 
     pending = new_count - int(session_meta.get('next_batch_start', 0))
-    if needs_ocr and pending >= _app_mod.app_settings.capture_batch_size:
+    if needs_ocr and pending >= _batch_pages(session_meta):
         _queue_next_batch(session_id, session_meta, new_count)
 
     return jsonify({'status': 'accepted', 'page_count': new_count}), 200

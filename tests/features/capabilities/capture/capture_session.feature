@@ -20,6 +20,11 @@ Feature: Capturing a document from an authenticated web reader
     When I submit a page to it
     Then the page is refused as a conflict
 
+  Scenario: GPU text recognition cannot be chosen where there is no GPU
+    Given a server without a GPU
+    When I start a capture that must use the GPU
+    Then I am told that the GPU is not available
+
   Scenario: Pages cannot be removed from a session that has finished
     Given a capture session that has already finished
     When I remove a page from it

@@ -23,13 +23,18 @@ from tasks import surya_lifecycle as _surya
 # screenshot is OCR'd. Mirrors MIN_PAGE_TEXT in web/routes/capture.py.
 MIN_PAGE_TEXT = 50
 
-# Batches may run on another worker, so assembly re-queues itself until they settle:
-# 360 x 10 s = one hour, twice the longest task a batch can be stuck behind.
+# Batches may run on another worker, so assembly re-queues itself until they settle. It
+# gives up once none has finished for 360 x 10 s = one hour, longer than the longest task
+# a batch can be stuck behind. A whole book on the GPU may take several hours.
 BATCH_WAIT_ATTEMPTS = 360
 BATCH_WAIT_SECONDS = 10
 
 # How long a failed session can be finished again before its files are cleaned up.
 FAILED_JOB_TTL = 3600
+
+# Marker drops lines that recur at the top or bottom of pages as running headers, ignoring
+# their numbers, so it would delete headings such as "Exercise 1", "Exercise 2".
+MARKER_CONFIG = {'force_ocr': True, 'IgnoreTextProcessor_common_element_min_blocks': 1_000_000}
 
 # Exactly what the image upload endpoint generates; anything else is not ours to open.
 _IMAGE_REF_RE = re.compile(r'^images/[0-9a-f]{16}\.[A-Za-z0-9]{1,8}$')
@@ -240,7 +245,7 @@ def _ocr_images(pil_images, job_id):
     pil_images[0].save(pdf_buf, format='PDF', save_all=True, append_images=pil_images[1:], resolution=150)
     pdf_buf.seek(0)
     with _surya.inference_session(job_id, job_id):
-        converter = PdfConverter(artifact_dict=_pkg.get_model_dict(), config={'force_ocr': True})
+        converter = PdfConverter(artifact_dict=_pkg.get_model_dict(), config=MARKER_CONFIG)
         rendered = converter(pdf_buf)
     markdown, _, images = text_from_rendered(rendered)
     return markdown, images or {}, (converter, rendered)
@@ -439,7 +444,7 @@ def _merge_batches(session_id, statuses, output_dir, images_dir):
     acks_late=True,
     reject_on_worker_lost=True,
 )
-def assemble_capture_session(session_id, job_id, wait_attempt=0):
+def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
     """Assembles captured browser extension pages into a single document."""
     if _pkg.redis_client.hget(f"job:{job_id}", 'status') == 'SUCCESS':
         # Redelivered after finishing: the pages are gone, so running again would turn a
@@ -457,11 +462,15 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0):
     try:
         session_meta = _pkg.redis_client.hgetall(session_key)
         statuses = _batch_statuses(session_id, int(session_meta.get('batches_queued', 0)))
-        if wait_attempt < BATCH_WAIT_ATTEMPTS and any(s in ('queued', 'processing') for s in statuses):
+        waiting = sum(s in ('queued', 'processing') for s in statuses)
+        if len(statuses) - waiting > settled:
+            settled = len(statuses) - waiting
+            wait_attempt = 0
+        if waiting and wait_attempt < BATCH_WAIT_ATTEMPTS:
             _pkg.celery.send_task(
                 'tasks.assemble_capture_session',
                 args=[session_id, job_id],
-                kwargs={'wait_attempt': wait_attempt + 1},
+                kwargs={'wait_attempt': wait_attempt + 1, 'settled': settled},
                 countdown=BATCH_WAIT_SECONDS,
                 queue='default',
             )
@@ -532,8 +541,13 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0):
             'file_count': str(file_count),
             'encrypted': 'false',
         }
+        warnings = []
         if batches_missing > 0:
-            success_meta['batch_warnings'] = f"{batches_missing} batch(es) had failures — some pages may be missing"
+            warnings.append(f"{batches_missing} batch(es) had failures — some pages may be missing")
+        if session_meta.get('gpu_lost') == 'true':
+            warnings.append("The GPU became unavailable, so some pages were read with basic OCR, without figures")
+        if warnings:
+            success_meta['batch_warnings'] = '. '.join(warnings)
         _pkg.update_job_metadata(job_id, success_meta)
         _pkg.redis_client.expire(f"job:{job_id}", 7200)
         _pkg.redis_client.hset(session_key, 'status', 'finished')

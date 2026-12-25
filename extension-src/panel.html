@@ -34,6 +34,12 @@
         <option value="auto">Automatic: only when a page has no text</option>
         <option value="always">Always: slower, for poor or hidden text</option>
       </select>
+      <label for="doc-engine">Read them with</label>
+      <select id="doc-engine">
+        <option value="auto">Best available</option>
+        <option value="gpu">GPU: slower, keeps figures and tables</option>
+        <option value="basic">Basic: quick, text only</option>
+      </select>
     </div>
 
     <progress id="progress" max="100" aria-label="Creating the document" hidden></progress>
