@@ -5,12 +5,14 @@
  * delivery.js. Runs as a service worker in Chrome and an event page in Firefox.
  */
 
-/* global ext, DEFAULT_SERVER_URL, DELIVERY_ALARM, storageGet, storageSet, getSession, updateSession,
+/* global ext, DELIVERY_ALARM, AUTO_ALARM, storageGet, storageSet, getSession, updateSession,
    getClientId, getServerUrl, createSession, enqueuePage, finishSession, clearSession, deliver,
-   refreshAssembly, importScripts */
+   refreshAssembly, startAutoCapture, stopAutoCapture, endAuto, runAuto, autoSettingsFor, saveSiteSettings, importScripts */
 
-if (typeof importScripts === 'function') importScripts('delivery.js');
-else if (typeof require === 'function') Object.assign(globalThis, require('./delivery.js'));
+// Firefox loads these from the manifest instead.
+if (typeof importScripts === 'function') {
+  importScripts('delivery.js', 'site-profiles.js', 'auto-capture.js');
+}
 
 const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -32,6 +34,10 @@ async function sendToTab(tabId, message) {
   return response;
 }
 
+class TabHiddenError extends Error {
+  constructor() { super('Return to the tab being captured to continue'); }
+}
+
 /**
  * Screenshot a specific tab. The browser can only photograph whatever is showing in a
  * window, so check before and after: capturing the page the user switched to would put
@@ -40,7 +46,7 @@ async function sendToTab(tabId, message) {
 async function captureScreenshot(tabId) {
   const requireVisible = async () => {
     const tab = await ext.tabs.get(tabId);
-    if (!tab.active) throw new Error('Return to the tab being captured, then resume');
+    if (!tab.active) throw new TabHiddenError();
     return tab;
   };
   const { windowId } = await requireVisible();
@@ -59,33 +65,17 @@ async function captureScreenshot(tabId) {
   return dataUrl;
 }
 
-/** Complete a page extracted from tabId and store it for delivery. */
-async function storePage(tabId, pageData) {
-  const session = await getSession();
-  const { needs_screenshot: needsScreenshot, ...page } = pageData;
+/** Read the page showing in a tab, with a screenshot when its text cannot be read. */
+async function capturePage(tabId, forceOcr) {
+  const { needs_screenshot: needsScreenshot, ...page } = await sendToTab(tabId, { type: 'CAPTURE_PAGE' });
   // Taken now, never at delivery time, when the tab may show something else.
-  if ((needsScreenshot || session?.forceOcr) && !page.images?.some(i => i.is_screenshot)) {
+  if (needsScreenshot || forceOcr) {
     page.images = [
       { filename: 'screenshot.jpg', b64: await captureScreenshot(tabId), alt: '', is_screenshot: true },
       ...(page.images || []),
     ];
   }
-  const result = await enqueuePage(page);
-  return { ...result, skipped_image_count: page.skipped_image_count || 0 };
-}
-
-/** Clear the record of a running auto-capture, if it is the one in tabId. */
-async function forgetAutoTab(tabId) {
-  const session = await getSession();
-  if (session?.autoTabId === tabId) await updateSession(session.sessionId, { autoTabId: null });
-}
-
-async function stopAutoCapture() {
-  const session = await getSession();
-  if (!session?.autoTabId) return;
-  // The tab may be closed or have navigated, in which case it has already stopped.
-  await ext.tabs.sendMessage(session.autoTabId, { type: 'STOP_AUTO_CAPTURE' }).catch(() => {});
-  await forgetAutoTab(session.autoTabId);
+  return page;
 }
 
 // ─── Images from other origins ────────────────────────────────────────────────
@@ -409,33 +399,36 @@ async function handleMessage(message, sender) {
     case 'CREATE_SESSION':
       return createSession(message);
 
-    case 'CAPTURE_TAB':
-      // From the extension's own UI, naming the tab it is showing controls for.
-      return storePage(message.tabId, await sendToTab(message.tabId, { type: 'CAPTURE_PAGE' }));
-
-    case 'START_AUTO_CAPTURE': {
+    case 'CAPTURE_TAB': {
       const session = await getSession();
-      if (session?.status !== 'active') throw new Error('Start a capture first');
-      // Recorded first, so that a failure reported straight away finds it to clear.
-      await updateSession(session.sessionId, { autoTabId: message.tabId });
-      try {
-        await sendToTab(message.tabId, { type: 'START_AUTO_CAPTURE', config: message.config });
-      } catch (e) {
-        await forgetAutoTab(message.tabId);
-        throw e;
-      }
-      return getSession();
+      const page = await capturePage(message.tabId, session?.forceOcr);
+      return { ...await enqueuePage(page), skipped_image_count: page.skipped_image_count || 0 };
     }
+
+    case 'PREPARE_AUTO_CAPTURE':
+      // Asking for site access can close the popup, so what to start is kept here.
+      await ext.storage.session.set({ preparedAuto: { ...message, at: Date.now() } });
+      return { ok: true };
+
+    case 'START_AUTO_CAPTURE':
+      await ext.storage.session.remove('preparedAuto');
+      return startAutoCapture(message.tabId, message.url, message.settings);
 
     case 'STOP_AUTO_CAPTURE':
       await stopAutoCapture();
       return getSession();
 
-    case 'SUBMIT_PAGE':
-      return storePage(tabId, message.pageData);
+    case 'PICK_NEXT_BUTTON':
+      return sendToTab(message.tabId, { type: 'PICK_NEXT_BUTTON' });
 
-    case 'REQUEST_SCREENSHOT':
-      return { dataUrl: await captureScreenshot(tabId) };
+    case 'NEXT_BUTTON_PICKED': {
+      const { url } = sender.tab;
+      const { siteSettings } = await storageGet({ siteSettings: {} });
+      await saveSiteSettings(new URL(url).hostname, {
+        ...autoSettingsFor(url, siteSettings), method: 'selector', selector: message.selector,
+      });
+      return { ok: true };
+    }
 
     case 'FETCH_IMAGE':
       return { dataUrl: await fetchImage(message.url) };
@@ -443,8 +436,9 @@ async function handleMessage(message, sender) {
     case 'SET_PAUSED': {
       const session = await getSession();
       if (!session) throw new Error('No capture in progress');
-      if (message.paused) await stopAutoCapture();
-      return updateSession(session.sessionId, { status: message.paused ? 'paused' : 'active' });
+      const updated = await updateSession(session.sessionId, { status: message.paused ? 'paused' : 'active' });
+      if (!message.paused) runAuto();   // carries on from where it was, if it was running
+      return updated;
     }
 
     case 'FINISH_SESSION':
@@ -477,12 +471,6 @@ async function handleMessage(message, sender) {
       return { ok: true };
     }
 
-    case 'AUTO_CAPTURE_ERROR':
-    case 'AUTO_CAPTURE_DONE':
-      // Content scripts broadcast these; an open popup receives them directly.
-      await forgetAutoTab(tabId);
-      return { ok: true };
-
     case 'PERCIPIO_CONTENT':
       // Latest page from the EPUB reader frame (percipio-frame.js), kept per tab.
       await ext.storage.session.set({
@@ -504,24 +492,112 @@ async function handleMessage(message, sender) {
   }
 }
 
+/** Runs inside each frame: press the reader's Next button, if it is in this one. */
+// eslint-disable-next-line no-unused-vars -- used by auto-capture.js
+function clickNextInFrame() {
+  const label = el => [el.getAttribute('aria-label'), el.title, el.innerText]
+    .map(s => (s || '').trim()).filter(Boolean);
+  const buttons = [...document.querySelectorAll('button, a, [role="button"]')].filter(el => {
+    const { width, height } = el.getBoundingClientRect();
+    return width && height && label(el).some(s => /^next( page| chapter| section)?$/i.test(s));
+  });
+  if (!buttons.length) return null;
+  const enabled = buttons.find(b => !b.disabled && b.getAttribute('aria-disabled') !== 'true');
+  enabled?.click();
+  return enabled ? 'turned' : 'end';
+}
+
+/** Runs inside each frame: press the right arrow key, if this frame shows the book. */
+// eslint-disable-next-line no-unused-vars -- used by auto-capture.js
+function pressRightInFrame() {
+  // The EPUB itself is in srcdoc frames, where a key pressed on the outer page never arrives.
+  if (location.href !== 'about:srcdoc' || !innerWidth) return null;
+  document.dispatchEvent(new KeyboardEvent('keydown', {
+    key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true, cancelable: true,
+  }));
+  return 'turned';
+}
+
+/** Runs inside each frame: the text of the page showing there, if it is one of the EPUB's. */
+// eslint-disable-next-line no-unused-vars -- used by auto-capture.js
+function readFrameText() {
+  return location.href === 'about:srcdoc' && innerWidth && innerHeight
+    ? document.body?.innerText.trim() || null : null;
+}
+
+// ─── Telling the user ─────────────────────────────────────────────────────────
+
+const ASSEMBLY_ALARM = 'docuflux-assembly';
+let openViews = 0;    // popups and panels, which show everything themselves
+
+ext.runtime.onConnect.addListener(port => {
+  openViews++;
+  port.onDisconnect.addListener(() => { openViews--; });
+});
+
+function updateBadge(session) {
+  const problem = session?.status === 'failed' || session?.auto?.state === 'attention'
+    || session?.deliveryError?.blocked;
+  const text = !session ? '' : problem ? '!' : session.status === 'done' ? '\u2713' : `${session.pageCount || ''}`;
+  ext.action.setBadgeText({ text });
+  ext.action.setBadgeBackgroundColor({ color: problem ? '#b3261e' : '#1b5e35' });
+}
+
+function notify(title, message) {
+  if (openViews) return;
+  ext.notifications.create('docuflux', { type: 'basic', iconUrl: 'icons/icon-128.png', title, message });
+}
+
+ext.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.activeSession) return;
+  const { oldValue: before, newValue: now } = changes.activeSession;
+  updateBadge(now);
+  if (!now || before?.sessionId !== now.sessionId) return;
+
+  if (now.status !== before.status) {
+    if (now.status === 'assembling') ext.alarms.create(ASSEMBLY_ALARM, { periodInMinutes: 0.5 });
+    if (before.status === 'assembling') ext.alarms.clear(ASSEMBLY_ALARM);
+    if (now.status === 'done') notify('Your document is ready', `${now.title}: open DocuFlux Capture to download it.`);
+    if (now.status === 'failed') notify('The document could not be created', now.error || now.title);
+  }
+  if (now.auto?.state !== before.auto?.state) {
+    if (now.auto?.state === 'attention') notify('Auto-capture needs your help', now.auto.message);
+    if (now.auto?.state === 'done' && !now.auto.finishWhenDone) notify('Auto-capture finished', now.auto.message);
+  }
+  if (now.deliveryError?.blocked && !before.deliveryError?.blocked) {
+    notify('The server refused a page', now.deliveryError.message);
+  }
+});
+
 // ─── Wake-up ──────────────────────────────────────────────────────────────────
 
 ext.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === DELIVERY_ALARM) deliver();
+  if (alarm.name === AUTO_ALARM) runAuto();
+  if (alarm.name === ASSEMBLY_ALARM) refreshAssembly();
+});
+ext.permissions.onAdded.addListener(async () => {
+  const { preparedAuto } = await ext.storage.session.get('preparedAuto');
+  if (preparedAuto && Date.now() - preparedAuto.at < 120000) {
+    await handleMessage({ ...preparedAuto, type: 'START_AUTO_CAPTURE' });
+  }
 });
 // Registered so the browser starts this script at all; deliver() below does the work.
 ext.runtime.onStartup.addListener(() => {});
 ext.runtime.onInstalled.addListener(() => {});
 ext.tabs.onRemoved.addListener(id => {
   ext.storage.session.remove(percipioCacheKey(id));
-  forgetAutoTab(id);
+  getSession().then(session => {
+    if (session?.auto?.tabId === id) endAuto(session, 'attention', 'The tab being captured was closed.');
+  });
 });
 
-// Every start, whatever the cause: a previous run may have been stopped mid-delivery.
+// Every start, whatever the cause: a previous run may have been stopped part-way.
 deliver();
-
-// ─── Test Exports ────────────────────────────────────────────────────────────
-
-if (typeof module !== 'undefined') {
-  module.exports = { handleMessage, captureScreenshot, fetchImage, DEFAULT_SERVER_URL, storageGet };
-}
+runAuto();
+getSession().then(session => {
+  updateBadge(session);
+  // Not every browser keeps alarms across a restart.
+  if (session?.status === 'assembling') ext.alarms.create(ASSEMBLY_ALARM, { periodInMinutes: 0.5 });
+  if (session?.auto?.state === 'running') ext.alarms.create(AUTO_ALARM, { periodInMinutes: 0.5 });
+});

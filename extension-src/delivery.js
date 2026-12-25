@@ -236,8 +236,11 @@ async function createSession({ title, toFormat, sourceUrl, forceOcr }) {
   return session;
 }
 
-/** Store a page and return at once; delivery happens in the background. */
-async function enqueuePage(pageData) {
+/**
+ * Store a page and return at once; delivery happens in the background. alsoChange(session)
+ * returns further changes to save in the same write as the page count.
+ */
+async function enqueuePage(pageData, alsoChange = () => ({})) {
   const session = await exclusive(async () => {
     const current = await getSession();
     if (!current) throw new Error('Start a capture first');
@@ -246,6 +249,7 @@ async function enqueuePage(pageData) {
     if (current.maxPages && current.pageCount >= current.maxPages) {
       throw new Error(`This capture has reached the server's limit of ${current.maxPages} pages`);
     }
+    Object.assign(current, alsoChange(current));   // may throw, to call the whole thing off
     await addToOutbox({
       sessionId: current.sessionId, serverUrl: current.serverUrl, pageData, addedAt: Date.now(),
     });

@@ -3,7 +3,7 @@
  * and also accepts a callback. Tests override individual functions where they need to.
  */
 
-function area() {
+function area(changed) {
   let data = {};
   return {
     async get(keys) {
@@ -16,7 +16,12 @@ function area() {
       }
       return found;
     },
-    async set(items) { Object.assign(data, structuredClone(items)); },
+    async set(items) {
+      const changes = Object.fromEntries(Object.entries(items)
+        .map(([k, v]) => [k, structuredClone({ oldValue: data[k], newValue: v })]));
+      Object.assign(data, structuredClone(items));
+      changed?.emit(changes, 'local');
+    },
     async remove(keys) { for (const k of [].concat(keys)) delete data[k]; },
     _clear() { data = {}; },
   };
@@ -38,18 +43,21 @@ const withCallback = fn => (...args) => {
   return promise;
 };
 
+const onChanged = event();
+
 const chrome = {
-  storage: { local: area(), session: area(), onChanged: event() },
+  storage: { local: area(onChanged), session: area(), onChanged },
   runtime: {
     id: 'test-extension',
     lastError: null,
     sendMessage: withCallback(() => ({})),
-    onMessage: event(), onInstalled: event(), onStartup: event(),
+    onConnect: event(), onMessage: event(), onInstalled: event(), onStartup: event(),
   },
   tabs: {
     query: withCallback(() => [{ id: 1, url: 'https://example.com' }]),
     get: async id => ({ id, windowId: 1, active: true }),
     sendMessage: async () => ({}),
+    update: async () => {},
     captureVisibleTab: async () => 'data:image/jpeg;base64,c2hvdA==',
     onRemoved: event(),
   },
@@ -59,7 +67,9 @@ const chrome = {
     async clear(name) { return this._set.delete(name); },
     onAlarm: event(),
   },
-  permissions: { contains: async () => false },
+  permissions: { contains: async () => false, onAdded: event() },
+  notifications: { create: async () => {} },
+  action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} },
   scripting: { executeScript: async () => [{}] },
 };
 

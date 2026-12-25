@@ -4,10 +4,14 @@
 
 'use strict';
 
+/* global TURN_METHODS, siteProfile, autoSettingsFor, accessNeeded */
+
 // ─── State ───────────────────────────────────────────────────────────────────
 
 const ASSEMBLY_POLL_MS = 2000;
 let pollTimer = null;
+let activeTab = null;       // the tab the popup was opened on
+let currentSession = null;
 
 // ─── DOM References ───────────────────────────────────────────────────────────
 
@@ -23,9 +27,12 @@ const els = {
   startCaptureBtn: $('start-capture-btn'),
   capturePageBtn: $('capture-page-btn'),
   toggleAutoBtn: $('toggle-auto-btn'),
-  autoSettings: $('auto-settings'),
   nextMethod: $('next-method'),
-  nextSelector: $('next-selector'),
+  methodSummary: $('method-summary'),
+  pickNextBtn: $('pick-next-btn'),
+  pageTurnDelay: $('page-turn-delay'),
+  finishWhenDone: $('finish-when-done'),
+  autoStatus: $('auto-status'),
   maxPages: $('max-pages'),
   pauseBtn: $('pause-btn'),
   endBtn: $('end-btn'),
@@ -156,68 +163,35 @@ function getActiveTab() {
 
 // ─── Init ─────────────────────────────────────────────────────────────────────
 
-function saveAutoCaptureSettings() {
-  const settings = {
-    nextMethod: els.nextMethod.value,
-    nextSelector: els.nextSelector.value,
-    maxPages: els.maxPages.value,
-  };
-  return new Promise(resolve => chrome.storage.local.set({ autoCaptureSettings: settings }, resolve));
+async function showAutoSettings() {
+  const { siteSettings } = await chrome.storage.local.get('siteSettings');
+  const settings = autoSettingsFor(activeTab?.url, siteSettings);
+  const inFrames = siteProfile(activeTab?.url).id === 'percipio';
+  els.nextMethod.replaceChildren(...Object.entries(TURN_METHODS)
+    .filter(([method]) => method === 'manual' || (method === 'frame-next') === inFrames)
+    .map(([method, label]) => new Option(label, method)));
+  els.nextMethod.value = settings.method;
+  els.nextMethod.dataset.selector = settings.selector;
+  els.pageTurnDelay.value = settings.delayMs;
+  els.maxPages.value = settings.maxPages;
+  els.finishWhenDone.checked = settings.finishWhenDone;
+  showMethod();
 }
 
-function restoreAutoCaptureSettings() {
-  return new Promise(resolve => {
-    chrome.storage.local.get('autoCaptureSettings', result => {
-      const s = result?.autoCaptureSettings;
-      if (!s) return resolve();
-      if (s.nextMethod) els.nextMethod.value = s.nextMethod;
-      if (s.nextSelector) els.nextSelector.value = s.nextSelector;
-      if (s.maxPages) els.maxPages.value = s.maxPages;
-      resolve();
-    });
-  });
+function showMethod() {
+  els.methodSummary.textContent = TURN_METHODS[els.nextMethod.value];
+  els.pickNextBtn.classList.toggle('hidden', els.nextMethod.value !== 'selector');
 }
 
-async function detectSiteRecommendations(tabUrl) {
-  if (!tabUrl) return;
+els.nextMethod.addEventListener('change', showMethod);
+els.pickNextBtn.addEventListener('click', async () => {
   try {
-    const hostname = new URL(tabUrl).hostname;
-    if (hostname === 'read.amazon.com') {
-      // Only set default if user hasn't saved a preference
-      if (els.nextMethod.value === 'selector') els.nextMethod.value = 'key-right';
-      showStatus('Kindle detected: using Arrow Right for page advance', 'info');
-    } else if (hostname.endsWith('.percipio.com')) {
-      if (els.nextMethod.value === 'selector') els.nextMethod.value = 'passive';
-
-      // Check if we have host permissions for cross-origin frame access
-      const hasPerms = await new Promise(resolve => {
-        chrome.permissions.contains({ origins: ['https://cdn2.percipio.com/*'] }, resolve);
-      });
-      if (!hasPerms) {
-        showStatus('Percipio: grant "On all sites" access (click Grant below)', 'error');
-        // Insert a one-time grant button after the status message
-        const btn = document.createElement('button');
-        btn.textContent = 'Grant Site Access';
-        btn.className = 'btn-secondary';
-        btn.style.marginTop = '6px';
-        btn.addEventListener('click', async () => {
-          const granted = await new Promise(resolve => {
-            chrome.permissions.request({ origins: ['<all_urls>'] }, resolve);
-          });
-          if (granted) {
-            btn.remove();
-            showStatus('Permissions granted! Reload the Percipio page, then capture.', 'success');
-          } else {
-            showStatus('Permission denied. Right-click extension icon → "On all sites"', 'error');
-          }
-        });
-        els.statusMsg.after(btn);
-      } else {
-        showStatus('Percipio detected: Passive mode (or use Playwright CDP for auto-capture)', 'info');
-      }
-    }
-  } catch { /* not a web page */ }
-}
+    await bg('PICK_NEXT_BUTTON', { tabId: activeTab.id });
+    window.close();
+  } catch (e) {
+    showStatus(e.message, 'error');
+  }
+});
 
 /**
  * Publish this browser's capture identity to the DocuFlux page, when that page is the
@@ -255,9 +229,8 @@ async function init() {
 
   const tab = await getActiveTab().catch(() => null);
   await publishClientIdToDocuFlux(tab, config.serverUrl, config.clientId);
-  // Apply site-specific defaults first, then restore saved settings on top
-  await detectSiteRecommendations(tab?.url);
-  await restoreAutoCaptureSettings();
+  activeTab = tab;
+  await showAutoSettings();
 
   render(await bg('GET_SESSION'));
 }
@@ -269,6 +242,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** Draw the popup from the session the background holds; nothing here keeps its own copy. */
 function render(session) {
   clearTimeout(pollTimer);
+  currentSession = session;
   if (!session) return showSection('no-session-section');
 
   const waiting = session.pending ? ` \u00B7 ${session.pending} waiting` : '';
@@ -278,7 +252,7 @@ function render(session) {
     showSection('active-section');
     els.sessionTitleDisplay.textContent = session.title;
     els.pageCount.textContent = count;
-    els.toggleAutoBtn.textContent = session.autoTabId ? '\u25A0 Stop auto' : '\u25B6 Auto';
+    renderAuto(session.auto);
   } else if (session.status === 'paused') {
     showSection('paused-section');
     els.pausedTitleDisplay.textContent = session.title;
@@ -297,6 +271,14 @@ function render(session) {
       : `${session.deliveryError.message}. Pages are saved here and will be sent when it responds.`,
     'error', true);
   }
+}
+
+function renderAuto(auto) {
+  const running = auto?.state === 'running';
+  els.toggleAutoBtn.textContent = running ? '\u25A0 Stop auto-capture' : '\u25B6 Auto-capture';
+  els.autoStatus.textContent = auto?.message
+    || (running && auto.method === 'manual' ? 'Turn the pages yourself. Each one is captured.' : '')
+    || (running ? `Capturing automatically: ${plural(auto.pages, 'page')} so far` : '');
 }
 
 /** Everything from pressing End to having a document: finishing, assembling, failed. */
@@ -401,21 +383,30 @@ els.capturePageBtn.addEventListener('click', async () => {
 
 els.toggleAutoBtn.addEventListener('click', async () => {
   try {
-    if ((await bg('GET_SESSION'))?.autoTabId) {
+    if (currentSession?.auto?.state === 'running') {
       render(await bg('STOP_AUTO_CAPTURE'));
-      els.autoSettings.classList.add('hidden');
-      showStatus('Auto-capture stopped', 'info');
       return;
     }
-    els.autoSettings.classList.remove('hidden');
-    const config = {
-      nextMethod: els.nextMethod.value || 'selector',
-      nextButtonSelector: els.nextSelector.value.trim() || null,
-      maxPages: parseInt(els.maxPages.value, 10) || 100,
+    const settings = {
+      method: els.nextMethod.value,
+      selector: els.nextMethod.dataset.selector,
+      delayMs: parseInt(els.pageTurnDelay.value, 10) || 800,
+      maxPages: parseInt(els.maxPages.value, 10) || 500,
+      finishWhenDone: els.finishWhenDone.checked,
     };
-    await saveAutoCaptureSettings();
-    render(await bg('START_AUTO_CAPTURE', { tabId: (await getActiveTab()).id, config }));
-    showStatus('Auto-capture started', 'success');
+    if (settings.method === 'selector' && !settings.selector) {
+      showStatus('Choose the Next button on the page first', 'error');
+      return;
+    }
+    const start = { tabId: activeTab.id, url: activeTab.url, settings };
+    const origins = accessNeeded(activeTab.url, settings.method, currentSession?.forceOcr);
+    if (origins.length) {
+      // Must be asked for before anything is awaited. The question can close this popup, in
+      // which case the background script starts from what it was told to prepare.
+      bg('PREPARE_AUTO_CAPTURE', start);
+      await chrome.permissions.request({ origins });
+    }
+    render(await bg('START_AUTO_CAPTURE', start));
   } catch (e) {
     showStatus(e.message, 'error');
   }
@@ -446,19 +437,8 @@ onClickSend(els.skipWaitingBtn, 'FINISH_SESSION', { skipWaiting: true });
 onClickSend(els.newCaptureBtn, 'CLEAR_SESSION');
 onClickSend(els.cancelAssemblyBtn, 'CLEAR_SESSION');
 
-chrome.runtime.onMessage.addListener(message => {
-  if (message.type === 'AUTO_CAPTURE_DONE') {
-    showStatus(`Auto-capture complete: ${message.pageCount} pages`, 'success');
-  }
-  if (message.type === 'AUTO_CAPTURE_ERROR') {
-    const reasons = {
-      page_turn_timeout: 'Page did not turn. Check your advance method',
-      max_retries: 'Pages could not be saved',
-      submit_failed: 'The first page could not be saved',
-    };
-    showStatus(`Auto-capture stopped: ${reasons[message.reason] || message.reason}`, 'error', true);
-  }
-});
+// Lets the background script know that messages are being shown here.
+chrome.runtime.connect({ name: 'popup' });
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 
