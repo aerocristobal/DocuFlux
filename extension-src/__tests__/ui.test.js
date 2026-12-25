@@ -30,7 +30,7 @@ async function open(page, state = {}) {
   chrome.runtime.sendMessage = async ({ type, ...data }) => {
     if (type === 'GET_SESSION') return session;
     if (type === 'GET_CONFIG') return { serverUrl: 'http://localhost:5000', clientId: 'c' };
-    if (type === 'CHECK_SERVER') return { serverUrl: 'http://localhost:5000', ok: state.online ?? true };
+    if (type === 'CHECK_SERVER') return { serverUrl: 'http://localhost:5000', ok: state.online ?? true, gpuOcr: !!state.gpu };
     sent.push([type, data]);
     return state.reply?.(type) ?? {};
   };
@@ -77,7 +77,7 @@ describe('capturing', () => {
     await settled(() => expect($('notice').textContent).toBe('Page 1 captured, without 2 pictures from other sites'));
     change({ ...SESSION, pageCount: 2 });
     expect($('notice').textContent).toBe('');
-    expect(sent[0]).toEqual(['CAPTURE_TAB', { tabId: 4, details: { title: 'Page title', toFormat: 'epub3', forceOcr: true } }]);
+    expect(sent[0]).toEqual(['CAPTURE_TAB', { tabId: 4, details: { title: 'Page title', toFormat: 'epub3', forceOcr: true, ocrEngine: 'auto' } }]);
   });
 
   it('leaves naming a Kindle book to the reader, whose tab is only called Kindle', async () => {
@@ -134,7 +134,38 @@ describe('capturing', () => {
   });
 });
 
+describe('the OCR engine', () => {
+  const gpu = () => [...$('doc-engine').options].find(o => o.value === 'gpu');
+
+  it('can be the GPU where the server has one', async () => {
+    await open('panel.html', { gpu: true });
+    expect(gpu().disabled).toBe(false);
+    expect(gpu().textContent).not.toMatch(/not available/);
+    $('doc-engine').value = 'gpu';
+    $('capture').click();
+    await settled(() => expect(sent[0]?.[1].details.ocrEngine).toBe('gpu'));
+  });
+
+  it('says so where the server has none', async () => {
+    await open('panel.html');
+    expect(gpu().disabled).toBe(true);
+    expect(gpu().textContent).toMatch(/not available on this server/);
+  });
+
+  it('starts as last chosen', async () => {
+    await chrome.storage.local.set({ preferences: { toFormat: 'epub3', forceOcr: false, ocrEngine: 'basic' } });
+    await open('panel.html');
+    expect($('doc-engine').value).toBe('basic');
+  });
+});
+
 describe('problems', () => {
+  it('show what may be missing from a finished document', async () => {
+    await open('popup.html', { session: { ...SESSION, status: 'done', downloadUrl: 'http://x/d', warning: '1 batch(es) had failures' } });
+    expect($('problem-text').textContent).toMatch(/1 batch/);
+    expect($('download').hidden).toBe(false);
+  });
+
   const buttons = () => [...$('problem-actions').children].map(b => b.textContent);
 
   it('stay until dismissed, and return if something else goes wrong', async () => {

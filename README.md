@@ -234,7 +234,7 @@ node scripts/build-extension.js
 - **Chrome**: `chrome://extensions` → Developer mode → Load unpacked → `dist/chrome`
 - **Firefox**: `about:debugging` → This Firefox → Load Temporary Add-on → `dist/firefox/manifest.json`, or `scripts/install-firefox-extension.sh` for a permanent install
 
-Open a page and choose **Capture this page**, or **Auto-capture** to turn pages until the end. The side panel lists recent pages and holds the settings. Shortcuts: `Alt+Shift+C` captures the page, `Alt+Shift+A` starts or stops auto-capture, `Alt+Shift+D` opens the popup.
+Open a page and choose **Capture this page**, or **Auto-capture** to turn pages until the end. The side panel lists recent pages and holds the settings. **Read them with** chooses the OCR engine for pages that are pictures: the GPU keeps figures and tables, Basic is quicker and keeps text only. Shortcuts: `Alt+Shift+C` captures the page, `Alt+Shift+A` starts or stops auto-capture, `Alt+Shift+D` opens the popup.
 
 ### Browser Extension Capture API
 

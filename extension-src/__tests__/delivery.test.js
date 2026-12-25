@@ -283,6 +283,25 @@ describe('removing pages', () => {
   });
 });
 
+describe('the OCR engine', () => {
+  const created = () => JSON.parse(vi.mocked(globalThis.fetch).mock.calls.find(c => c[0].endsWith('/sessions'))[1].body);
+
+  it('is sent with the document and remembered for the next one', async () => {
+    vi.spyOn(globalThis, 'fetch');
+    await ext.page('x', { title: 'T', url: 'https://a.test/' });     // nothing chosen yet
+    expect(created().ocr_engine).toBe('auto');
+    await ext.send('CLEAR_SESSION');
+    vi.mocked(globalThis.fetch).mockClear();
+    await ext.send('CAPTURE_TAB', { tabId: 1, details: { title: 'A', ocrEngine: 'gpu' } });
+    expect(created().ocr_engine).toBe('gpu');
+    await ext.send('CLEAR_SESSION');
+    vi.mocked(globalThis.fetch).mockClear();
+    await ext.page('y');
+    expect(created().ocr_engine).toBe('gpu');
+    vi.restoreAllMocks();
+  });
+});
+
 describe('session state', () => {
   it('keeps a pause made while a page is being sent', async () => {
     await ext.start();

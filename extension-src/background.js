@@ -96,10 +96,14 @@ async function captureTab(tabId, details = {}) {
 }
 
 /** Begin a document, named after the page and in the format last used unless told otherwise. */
-async function startDocument(tabId, { title, toFormat, forceOcr } = {}) {
+async function startDocument(tabId, { title, toFormat, forceOcr, ocrEngine } = {}) {
   const page = await sendToTab(tabId, { type: 'DESCRIBE_PAGE' });
   const { preferences } = await storageGet({ preferences: { toFormat: 'markdown', forceOcr: false } });
-  const choice = { toFormat: toFormat ?? preferences.toFormat, forceOcr: forceOcr ?? preferences.forceOcr };
+  const choice = {
+    toFormat: toFormat ?? preferences.toFormat,
+    forceOcr: forceOcr ?? preferences.forceOcr,
+    ocrEngine: ocrEngine ?? preferences.ocrEngine ?? 'auto',
+  };
   await storageSet({ preferences: choice });
   return createSession({ title: title || page.title || 'Captured document', sourceUrl: page.url, ...choice });
 }
@@ -490,9 +494,10 @@ async function handleMessage(message, sender) {
 
     case 'CHECK_SERVER': {
       const serverUrl = await getServerUrl();
-      const ok = await apiRequest(serverUrl, '/api/v1/capture/health').then(() => true, () => false);
+      const health = await apiRequest(serverUrl, '/api/v1/capture/health').catch(() => null);
+      const ok = !!health;
       if (ok && (await getSession())?.deliveryError) deliver();
-      return { serverUrl, ok };
+      return { serverUrl, ok, gpuOcr: !!health?.gpu_ocr };
     }
 
     case 'GET_SESSION':

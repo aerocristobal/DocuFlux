@@ -215,10 +215,10 @@ async function uploadLargeImages(base, sessionId, images) {
 
 // ─── Sessions ────────────────────────────────────────────────────────────────
 
-async function createSession({ title, toFormat, sourceUrl, forceOcr }) {
+async function createSession({ title, toFormat, sourceUrl, forceOcr, ocrEngine }) {
   const serverUrl = await getServerUrl();
   const data = await apiPost(serverUrl, '/api/v1/capture/sessions', {
-    title, to_format: toFormat, source_url: sourceUrl, force_ocr: !!forceOcr,
+    title, to_format: toFormat, source_url: sourceUrl, force_ocr: !!forceOcr, ocr_engine: ocrEngine || 'auto',
   });
   const session = {
     sessionId: data.session_id,

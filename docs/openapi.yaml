@@ -795,7 +795,13 @@ paths:
                 force_ocr:
                   type: boolean
                   default: false
+                ocr_engine:
+                  type: string
+                  enum: [auto, gpu, basic]
+                  default: auto
+                  description: gpu keeps figures and tables; refused with 409 where there is no usable GPU
       responses:
+        '409': {description: The GPU was asked for but is not available}
         '201':
           description: Session created
           content:
@@ -978,6 +984,7 @@ paths:
                 properties:
                   status: {type: string, enum: [ok]}
                   max_pages: {type: integer}
+                  gpu_ocr: {type: boolean}
 
   # ─── Admin (ADMIN_API_SECRET) ───────────────────────────
 

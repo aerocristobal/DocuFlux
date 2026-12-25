@@ -369,8 +369,10 @@ Create a new capture session.
 **Request**: `application/json`
 
 ```json
-{"title": "My Document", "to_format": "markdown", "source_url": "https://...", "force_ocr": false}
+{"title": "My Document", "to_format": "markdown", "source_url": "https://...", "force_ocr": false, "ocr_engine": "auto"}
 ```
+
+`ocr_engine` is `auto` (the GPU where there is one, the default), `gpu` (Marker, which keeps figures and tables) or `basic` (Tesseract, text only). `gpu` returns 409 if the server has no usable GPU. If the GPU is lost part-way, the remaining pages use `basic` and `batch_warnings` says so.
 
 **Success Response (201 Created)**:
 
@@ -495,7 +497,7 @@ Remove a captured page. Safe to repeat, and to send before the page itself has a
 
 Reachability check for browser extensions, inside the capture CORS policy.
 
-**Success Response (200 OK)**: `{"status": "ok", "max_pages": 500}`
+**Success Response (200 OK)**: `{"status": "ok", "max_pages": 500, "gpu_ocr": true}`. `gpu_ocr` says whether `ocr_engine: "gpu"` can be chosen.
 
 ---
 
@@ -739,6 +741,7 @@ if status["status"] == "success":
 ### Unreleased
 
 - `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` removes a captured page
+- Capture sessions accept `ocr_engine`
 - `GET /api/v1/capture/health`; the session status endpoint now reports `job_status`, `progress`, `error` and `download_url`
 - Capture pages without readable text are read with OCR automatically; pages follow `page_sequence`
 - A capture whose assembly failed can be finished again

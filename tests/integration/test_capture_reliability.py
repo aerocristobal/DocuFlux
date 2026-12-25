@@ -184,6 +184,72 @@ def test_ocr_goes_to_a_worker_that_can_do_it(stack, gpu, mode, lane):
     assert stack.redis.get('surya:desired') == ('running' if lane == 'gpu' else None)
 
 
+def _give_gpu(stack):
+    stack.redis.set('marker:gpu_status', 'available')
+    stack.redis.hset('marker:gpu_info', 'vram_total', '24')
+
+
+def _lanes(stack):
+    return [t['queue'] for t in stack.sent if t['name'] == 'tasks.process_capture_batch']
+
+
+@pytest.mark.parametrize('engine,lane', [('auto', 'gpu'), ('gpu', 'gpu'), ('basic', 'default'), ('nonsense', 'gpu')])
+def test_the_ocr_engine_can_be_chosen(stack, engine, lane):
+    _give_gpu(stack)
+    sid, _ = start(stack, ocr_engine=engine)
+    add(stack, sid, text='', images=[SHOT])
+    finish(stack, sid)
+    assert _lanes(stack) == [lane]
+
+
+def test_choosing_the_gpu_is_refused_where_there_is_none(stack):
+    response = stack.client.post('/api/v1/capture/sessions', json={'title': 'B', 'ocr_engine': 'gpu'})
+    assert response.status_code == 409
+    assert 'GPU' in response.get_json()['error']
+    assert not list(stack.redis.scan_iter('capture:session:*'))
+
+
+def test_health_says_whether_gpu_ocr_can_be_chosen(stack):
+    def offered():
+        return stack.client.get('/api/v1/capture/health').get_json()['gpu_ocr']
+    assert offered() is False
+    _give_gpu(stack)
+    assert offered() is True
+    stack.redis.hset('settings:ocr', 'mode', 'cpu_only')
+    assert offered() is False
+
+
+def test_an_engine_that_will_not_start_is_not_offered_or_waited_for(stack):
+    _give_gpu(stack)
+    sid, _ = start(stack)
+    stack.redis.set('surya:state', 'error')
+    assert stack.client.get('/api/v1/capture/health').get_json()['gpu_ocr'] is False
+    add(stack, sid, text='', images=[SHOT])
+    finish(stack, sid)
+    assert _lanes(stack) == ['default']
+
+
+def test_losing_the_gpu_part_way_is_reported(stack, tesseract):
+    _give_gpu(stack)
+    sid, job = start(stack, ocr_engine='gpu')
+    stack.redis.delete('marker:gpu_status')
+    add(stack, sid, text='', images=[SHOT])
+    finish(stack, sid)
+    work(stack)
+    assert 'ocr text 1' in output(stack, job)
+    assert 'GPU' in stack.redis.hget(f'job:{job}', 'batch_warnings')
+
+
+def test_gpu_batches_are_small_enough_to_finish_in_time(stack):
+    _give_gpu(stack)
+    sid, _ = start(stack, ocr_engine='gpu')
+    for n in range(1, 18):
+        add(stack, sid, page_sequence=n, text='', images=[SHOT])
+    finish(stack, sid)
+    spans = [t['args'][3:5] for t in stack.sent if t['name'] == 'tasks.process_capture_batch']
+    assert spans == [[0, 8], [8, 16], [16, 17]]
+
+
 def test_marker_batches_run_inside_a_surya_session(stack, monkeypatch):
     session = MagicMock(side_effect=lambda *a: nullcontext())
     monkeypatch.setattr('tasks.surya_lifecycle.inference_session', session)
@@ -194,6 +260,9 @@ def test_marker_batches_run_inside_a_surya_session(stack, monkeypatch):
     with patch.object(tasks, 'get_model_dict', return_value={}):
         work(stack)
     session.assert_called()
+    options = sys.modules['marker.converters.pdf'].PdfConverter.call_args.kwargs
+    assert options['renderer'] == 'tasks.marker_renderer.CaptureRenderer'
+    assert options['config']['IgnoreTextProcessor_common_element_min_blocks'] > web_app.app_settings.max_capture_pages
     assert 'marker text' in output(stack, job)
 
 
@@ -216,6 +285,25 @@ def test_assembly_waits_for_a_batch_on_another_worker(stack, tesseract):
     assert 'ocr text 1' in output(stack, job)
 
 
+def test_assembly_keeps_waiting_as_long_as_batches_are_finishing(stack, tesseract, monkeypatch):
+    monkeypatch.setattr('tasks.capture.BATCH_WAIT_ATTEMPTS', 2)
+    monkeypatch.setattr(web_app.app_settings, 'capture_batch_size', 1)
+    sid, job = start(stack)
+    for n in range(1, 6):
+        add(stack, sid, page_sequence=n, text='', images=[SHOT])
+    finish(stack, sid)
+    batches, assemble = stack.sent[:-1], stack.sent[-1]
+    for batch in batches:            # each takes nearly as long as assembly will wait for one
+        for _ in range(2):
+            stack.sent.clear()
+            tasks.assemble_capture_session(*assemble['args'], **assemble['kwargs'])
+            assemble, = stack.sent
+        tasks.process_capture_batch(*batch['args'])
+    stack.sent.clear()
+    tasks.assemble_capture_session(*assemble['args'], **assemble['kwargs'])
+    assert 'failed' not in output(stack, job) and 'ocr text 5' in output(stack, job)
+
+
 def test_assembly_gives_up_on_a_lost_batch_and_says_so(stack, tesseract, monkeypatch):
     monkeypatch.setattr('tasks.capture.BATCH_WAIT_ATTEMPTS', 2)
     monkeypatch.setattr(web_app.app_settings, 'capture_batch_size', 1)
@@ -227,6 +315,20 @@ def test_assembly_gives_up_on_a_lost_batch_and_says_so(stack, tesseract, monkeyp
     work(stack)
     assert 'Batch 0 failed' in output(stack, job)
     assert '1 batch' in stack.redis.hget(f'job:{job}', 'batch_warnings')
+
+
+def test_the_header_survives_any_title(stack):
+    import yaml
+    title = 'Unbundling: APIs, "Optionality" & #1 – a \\ Café'
+    sid, job = start(stack, title=title, source_url='https://a.test/?q=1#x')
+    add(stack, sid, text='Typed text that is long enough to be used as it is. ' * 2)
+    finish(stack, sid)
+    work(stack)
+    name, = [f for f in stack.storage.list_files(job, folder='output') if f.endswith('.md')]
+    header = yaml.safe_load(output(stack, job, name).split('---')[1])
+    # The route escapes HTML in titles, so compare with what the session holds.
+    stored = stack.redis.hget(f'capture:session:{sid}', 'title')
+    assert header == {'title': stored, 'source': 'https://a.test/?q=1#x', 'pages': 1}
 
 
 # ── order, duplicates, concurrency ────────────────────────────────────────────

@@ -41,8 +41,8 @@ class TestTextAssembly:
         tasks.assemble_capture_session(SESSION, JOB)
 
         content = read_output(storage)
-        assert content.startswith('---\ntitle: Test Book\n')
-        assert 'source: https://example.test/book' in content
+        assert content.startswith('---\ntitle: "Test Book"\n')
+        assert 'source: "https://example.test/book"' in content
         assert 'pages: 2' in content
         assert '# One\n\n---\n\n# Two' in content
 

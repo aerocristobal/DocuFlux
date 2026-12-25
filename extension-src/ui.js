@@ -68,6 +68,7 @@ function findProblem(s) {
       actions: [['Try again', () => send('FINISH_SESSION')]],
     };
   }
+  if (s?.status === 'done' && s.warning) return { text: `Check your document. ${s.warning}` };
   if (s?.deliveryError?.blocked) {
     return {
       text: `The server refused a page: ${s.deliveryError.message}`,
@@ -235,6 +236,7 @@ function documentDetails() {
     title: el('doc-title').value.trim(),
     toFormat: el('doc-format').value,
     forceOcr: el('doc-ocr').value === 'always',
+    ocrEngine: el('doc-engine').value,
   };
 }
 
@@ -347,7 +349,12 @@ function showServerAddress() {
 }
 
 async function checkServer() {
-  const { serverUrl, ok } = await send('CHECK_SERVER');
+  const { serverUrl, ok, gpuOcr } = await send('CHECK_SERVER');
+  const gpu = el('doc-engine').querySelector('[value="gpu"]');
+  if (gpu && ok) {
+    gpu.disabled = !gpuOcr;
+    gpu.textContent = gpuOcr ? 'GPU: slower, keeps figures and tables' : 'GPU (not available on this server)';
+  }
   const host = serverUrl.replace(/^https?:\/\//, '');
   setText('server', ok ? `Connected to ${host}` : `Can't reach ${host}`);
   el('server').classList.toggle('offline', !ok);
@@ -416,6 +423,7 @@ async function start() {
   if (preferences) {
     el('doc-format').value = preferences.toFormat;
     el('doc-ocr').value = preferences.forceOcr ? 'always' : 'auto';
+    el('doc-engine').value = preferences.ocrEngine || 'auto';
   }
   const { serverUrl, clientId } = await send('GET_CONFIG');
   el('server-url').value = serverUrl;
