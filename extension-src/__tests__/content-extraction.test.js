@@ -196,6 +196,11 @@ describe('elementToMarkdown', () => {
       .toBe('| A | B |\n| --- | --- |\n| 1\\|2 | x **y** |');
   });
 
+  it('escapes backslashes in table cells only once', () => {
+    expect(md('<table><tr><th>A</th><th>B</th></tr><tr><td>a\\b|c *x*</td><td><code>a\\|b</code></td></tr></table>'))
+      .toBe('| A | B |\n| --- | --- |\n| a\\\\b\\|c \\*x\\* | `a\\\\|b` |');
+  });
+
   it('keeps the content of a table used for layout', () => {
     const out = md('<table><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>');
     expect(out).toContain('## Heading');
