@@ -9,6 +9,8 @@ ARG BUILD_GPU=true
 # Stage 1: Base image selection (GPU with CUDA or CPU-only Ubuntu)
 FROM nvcr.io/nvidia/cuda:12.2.2-cudnn8-devel-ubuntu22.04@sha256:217134b60289ced62b47463be32584329baf35cb55a9ccda6626b91bd59803be AS base-true
 FROM ubuntu:22.04 AS base-false
+# Apple Silicon: no GPU inside the container; the model server runs on the host.
+FROM ubuntu:22.04 AS base-metal
 
 # Select base based on BUILD_GPU argument
 FROM base-${BUILD_GPU} AS base
@@ -103,10 +105,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # and pointing it at the CPU index would silently resolve a CPU-only build, losing GPU
 # acceleration for the SLM. Its CUDA wheel variant has to match this image's CUDA version,
 # which is a separate change that needs a real GPU image build to verify.
+#
+# The metal build takes torch from PyTorch's CPU index first, because PyPI's Linux
+# wheels (arm64 included) pull in the multi-gigabyte CUDA toolkit.
 RUN --mount=type=cache,target=/root/.cache/pip \
     if [ "$BUILD_GPU" = "false" ]; then \
         pip3 install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
             llama-cpp-python; \
+        pip3 install -r requirements-build.txt; \
+    elif [ "$BUILD_GPU" = "metal" ]; then \
+        pip3 install --index-url https://download.pytorch.org/whl/cpu torch torchvision; \
         pip3 install -r requirements-build.txt; \
     else \
         pip3 install --extra-index-url https://download.pytorch.org/whl/cu118 \

@@ -263,6 +263,7 @@ States: `queued → in_progress → completed | failed`. Each `job:{uuid}` hash 
 | `docker-compose.gpu.yml` | GPU overlay | worker 16–18 GB memory, NVIDIA device reservation, `MARKER_ENABLED=true`; same `surya-vlm` image/env/probes as base, gated behind the `gpu` profile |
 | `docker-compose.cpu.yml` | CPU overlay | worker 2 GB memory, Marker disabled; `surya-vlm`, `surya-controller` and `docker-socket-proxy` are all moved to a never-activated profile, so CPU-only hosts neither allocate a GPU nor expose the host Docker socket to a proxy; run with `OCR_MODE=cpu_only` |
 | `docker-compose.tls.yml` | Redis TLS overlay | Opt-in. Redis serves TLS only (`--port 0 --tls-port 6380`) and `web`, `worker` and `beat` switch to `rediss://…:6380` with `REDIS_TLS_CA_CERTS`. Requires `./scripts/generate-redis-certs.sh` first. **Does not yet cover `worker-light` or `surya-controller`**, which keep `redis://…:6379` and cannot reach a TLS-only Redis — see §6.3 |
+| `docker-compose.mac.yml` | Apple Silicon overlay | Started by `scripts/run-mac.sh`. Worker built without CUDA (`BUILD_GPU=metal`); `surya-vlm`, `surya-controller` and `docker-socket-proxy` disabled. The controller runs on the host and manages `llama-server` (or, as an opt-in beta, a model in the user's oMLX server) through the same Redis state (`surya-controller/engines.py`). `web` and `redis` are published on loopback only |
 
 There is no Cloudflare Compose overlay: `docker-compose.cloudflare.yml` was removed (#97). Tunnel ingress, if wanted, is run by the operator outside Compose; the helper files remain in `deploy/cloudflare/` and the old guide is kept, deprecated, at [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md).
 
@@ -384,6 +385,7 @@ An admin can load or unload manually (`/api/v1/admin/surya`, `ADMIN_API_SECRET` 
 
 ### ADR-002: Celery `pool=solo`, concurrency 1
 **Decision:** One task at a time per worker process. The Compose GPU worker keeps `--concurrency=1`; the Kubernetes GPU worker runs `--concurrency=2` since marker 2 (see ADR-002a).
+**Exception:** `docker-compose.mac.yml` uses `prefork` with concurrency 1 and prefetch 1. The solo pool does not enforce task time limits; the CUDA concern does not apply there because the model runs outside the worker.
 **Rationale:** Marker and the SLM contend for a single GPU; serializing avoids VRAM exhaustion and CUDA context conflicts. `max_tasks_per_child=50` bounds memory creep.
 **Consequences:** Head-of-line blocking — a 20-minute Marker job stalls Pandoc and maintenance tasks. Mitigation (shipped, Story 6.3): the `gpu` queue is drained only by the heavy-lane `worker`, while Pandoc, OCR, metadata and maintenance tasks run on `worker-light`. Marker jobs still queue behind each other.
 

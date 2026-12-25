@@ -1,6 +1,7 @@
 """Surya VLM lifecycle controller.
 
-Sole owner of starting/stopping the surya-vlm container. It talks to the Docker
+Sole owner of starting/stopping the surya-vlm container. (On Apple Silicon it
+runs natively and manages a host engine instead; see engines.py.) It talks to the Docker
 Engine API only through docker-socket-proxy (never a raw socket) and finds its
 target by compose label. The reconcile/idle policy lives in bead pfm.4; this
 file provides the Docker client, the loop skeleton and the healthcheck.
@@ -8,6 +9,7 @@ file provides the Docker client, the loop skeleton and the healthcheck.
 import json
 import logging
 import os
+import signal
 import sys
 import time
 import urllib.error
@@ -22,6 +24,9 @@ HEARTBEAT_FILE = os.environ.get("CONTROLLER_HEARTBEAT_FILE", "/tmp/controller.he
 HEARTBEAT_MAX_AGE = 30.0
 
 GPU_QUEUE = "gpu"
+GPU_STATUS_TTL_SECONDS = 120  # same expiry as worker/warmup.py
+
+from engines import EngineError, build_engine, host_gpu_info, resolve_engine
 
 try:  # repo layout (tests, local) vs. flat copy inside the controller image
     from shared import surya_state
@@ -31,7 +36,7 @@ except ImportError:
 log = logging.getLogger("surya-controller")
 
 
-class DockerError(Exception):
+class DockerError(EngineError):
     pass
 
 
@@ -121,14 +126,14 @@ def heartbeat_ok(path=None, max_age=HEARTBEAT_MAX_AGE, now=None):
 
 def reconcile_once(docker, redis_client, broker_client=None, now=None):
     """One reconcile tick: converge the docker container to Redis desired state
-    and apply the idle-unload policy. DockerError is recorded as state=error."""
+    and apply the idle-unload policy. EngineError is recorded as state=error."""
     now = time.time() if now is None else now
     r = redis_client
     settings = surya_state.get_ocr_settings(r, _env_settings())
     try:
         ds = docker.state()
-    except DockerError:
-        log.exception("docker state lookup failed")
+    except EngineError:
+        log.exception("engine state lookup failed")
         surya_state.set_state(r, "error")
         return
 
@@ -152,8 +157,8 @@ def reconcile_once(docker, redis_client, broker_client=None, now=None):
             surya_state.set_state(r, "stopping")
         else:
             surya_state.set_state(r, "running" if ds == "running" else "stopped")
-    except DockerError:
-        log.exception("docker action failed")
+    except EngineError:
+        log.exception("engine action failed")
         surya_state.set_state(r, "error")
 
 
@@ -192,9 +197,22 @@ def _idle_expired(r, broker_client, idle_min, now):
     return True
 
 
-def run(docker, redis_client, interval=5.0, broker_client=None):
+def publish_host_gpu(r):
+    """Report the Mac's GPU, which no container can see. Expires if we die."""
+    info = host_gpu_info()
+    pipe = r.pipeline()
+    pipe.delete(surya_state.GPU_INFO_KEY)
+    pipe.hset(surya_state.GPU_INFO_KEY, mapping=info)
+    pipe.expire(surya_state.GPU_INFO_KEY, GPU_STATUS_TTL_SECONDS)
+    pipe.set(surya_state.GPU_STATUS_KEY, info["status"], ex=GPU_STATUS_TTL_SECONDS)
+    pipe.execute()
+
+
+def run(docker, redis_client, interval=5.0, broker_client=None, native=False):
     while True:
         try:
+            if native:
+                publish_host_gpu(redis_client)
             reconcile_once(docker, redis_client, broker_client)
             touch_heartbeat()
         except Exception:
@@ -202,23 +220,61 @@ def run(docker, redis_client, interval=5.0, broker_client=None):
         time.sleep(interval)
 
 
+def _exit_on_signal(*_):
+    sys.exit(0)
+
+
+def run_native(engine, r, interval, broker):
+    """Run until signalled, then release the engine: it must not outlive us."""
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    for sig in signals:
+        signal.signal(sig, _exit_on_signal)
+    try:
+        run(engine, r, interval, broker, native=True)
+    finally:
+        for sig in signals:  # a second Ctrl-C must not interrupt the cleanup
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            engine.stop()
+        except EngineError:
+            log.exception("engine did not stop cleanly")
+        try:
+            surya_state.set_desired(r, "stopped")
+            surya_state.set_pinned(r, False)
+            surya_state.set_state(r, "stopped")
+        except Exception as e:
+            log.warning("final state not recorded: %s", e)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if "--healthcheck" in argv:
         return 0 if heartbeat_ok() else 1
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    engine_name = os.environ.get("SURYA_ENGINE") or "docker"
+    if "--resolve-engine" in argv:
+        try:
+            print(resolve_engine(engine_name, os.environ))
+        except EngineError as e:
+            log.error("%s", e)
+            return 1
+        return 0
     import redis
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    docker = DockerClient(
-        os.environ.get("DOCKER_HOST_URL", "http://docker-socket-proxy:2375"),
-        project=os.environ.get("COMPOSE_PROJECT_NAME") or None,
-    )
     r = redis.Redis.from_url(os.environ["REDIS_METADATA_URL"], decode_responses=True)
     broker = None
     if os.environ.get("CELERY_BROKER_URL"):
         broker = redis.Redis.from_url(os.environ["CELERY_BROKER_URL"], decode_responses=True)
+    interval = float(os.environ.get("RECONCILE_INTERVAL_SECONDS", "5"))
     touch_heartbeat()
-    run(docker, r, float(os.environ.get("RECONCILE_INTERVAL_SECONDS", "5")), broker)
+    if engine_name != "docker":
+        run_native(build_engine(engine_name, os.environ), r, interval, broker)
+        return 0
+    docker = DockerClient(
+        os.environ.get("DOCKER_HOST_URL", "http://docker-socket-proxy:2375"),
+        project=os.environ.get("COMPOSE_PROJECT_NAME") or None,
+    )
+    run(docker, r, interval, broker)
     return 0
 
 

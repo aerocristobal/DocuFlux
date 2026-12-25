@@ -223,7 +223,8 @@ class TestRequirementsCoverImports:
     """Every distribution imported by the shipped code must be declared by the image."""
 
     @pytest.mark.parametrize('variant', ['worker/requirements-true.txt',
-                                         'worker/requirements-false.txt'])
+                                         'worker/requirements-false.txt',
+                                         'worker/requirements-metal.txt'])
     def test_worker_variant_declares_every_import(self, variant):
         first_party = _first_party_names('worker', 'shared')
         imported = _third_party_imports(
@@ -306,7 +307,7 @@ class TestRequirementsCoverImports:
     def test_dockerfile_requirements_files_exist(self):
         """Every requirements file a Dockerfile COPYs must exist on disk."""
         dockerfile = (REPO_ROOT / 'worker' / 'Dockerfile').read_text(encoding='utf-8')
-        for build_gpu in ('true', 'false'):
+        for build_gpu in ('true', 'false', 'metal'):
             expected = REPO_ROOT / 'worker' / f'requirements-{build_gpu}.txt'
             assert expected.is_file(), f"{expected} is COPYed by worker/Dockerfile but missing"
         assert 'requirements-${BUILD_GPU}.txt' in dockerfile
@@ -356,7 +357,7 @@ def _surya_inference_urls():
     found = []
 
     for name in ('docker-compose.yml', 'docker-compose.gpu.yml', 'docker-compose.cpu.yml',
-                 'docker-compose.tls.yml'):
+                 'docker-compose.tls.yml', 'docker-compose.mac.yml'):
         path = REPO_ROOT / name
         if not path.is_file():
             continue
@@ -402,6 +403,19 @@ def test_surya_inference_url_ends_with_v1():
     )
 
 
+def test_metal_and_gpu_workers_pin_the_same_marker():
+    """Marker pins the Surya client, which must match the model server's protocol."""
+    def pin(variant):
+        text = (REPO_ROOT / 'worker' / f'requirements-{variant}.txt').read_text(encoding='utf-8')
+        return re.search(r'^marker-pdf\S*', text, re.M).group(0)
+    assert pin('metal') == pin('true')
+
+
+def test_surya_controller_image_ships_its_modules():
+    dockerfile = (REPO_ROOT / 'surya-controller' / 'Dockerfile').read_text(encoding='utf-8')
+    assert 'surya-controller/engines.py' in dockerfile
+
+
 def test_mcp_playwright_image_matches_library():
     """The Playwright image ships browsers for exactly one library version.
 
@@ -414,3 +428,13 @@ def test_mcp_playwright_image_matches_library():
 
     assert image, 'mcp_server/Dockerfile no longer uses a versioned Playwright image'
     assert package['dependencies']['playwright'] == image.group(1)
+
+
+def test_mac_worker_enforces_a_time_limit_its_page_cap_fits():
+    """The solo pool ignores time limits; reserved jobs age toward redelivery."""
+    text = (REPO_ROOT / 'docker-compose.mac.yml').read_text(encoding='utf-8')
+    assert '--pool=prefork' in text and '--prefetch-multiplier=1' in text
+    limit = int(re.search(r'MARKER_TIME_LIMIT_SECONDS:-(\d+)', text).group(1))
+    pages = int(re.search(r'MAX_MARKER_PAGES:-(\d+)', text).group(1))
+    slowest_page_seconds = 28
+    assert pages * slowest_page_seconds <= limit - 60

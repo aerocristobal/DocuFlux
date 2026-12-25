@@ -353,6 +353,8 @@ function updateGPUStatus(data) {
         chip.classList.add('gpu-available');
         const model = gpu_info.model || 'GPU';
         label.textContent = model.replace('NVIDIA GeForce ', '').replace('NVIDIA ', '');
+        const pdfMarkerOpt = document.querySelector('md-select-option[value="pdf_marker"]');
+        if (pdfMarkerOpt) pdfMarkerOpt.disabled = false;
     } else if (gpu_status === 'unavailable') {
         chip.classList.add('gpu-unavailable');
         label.textContent = 'CPU Mode';

@@ -9,6 +9,7 @@ import time
 import logging
 import json
 
+from celery.exceptions import SoftTimeLimitExceeded
 from werkzeug.utils import secure_filename
 
 import tasks as _pkg
@@ -19,6 +20,8 @@ from table_postprocess import normalize_tables
 
 # Output formats whose content is Markdown (eligible for quality scoring, 1.1).
 _MARKDOWN_OUTPUT_FORMATS = {"markdown", "gfm"}
+
+_MARKER_TIME_LIMIT = _pkg.app_settings.marker_time_limit_seconds
 
 
 class _AlreadyHandledFailure(Exception):
@@ -122,9 +125,15 @@ def _run_marker(input_path, options):
     """Load Marker models and run PDF conversion."""
     from marker.converters.pdf import PdfConverter
     artifacts = _pkg.get_model_dict()
-    converter = PdfConverter(artifact_dict=artifacts, config=options)
+    config = dict(options)
+    if _pkg.app_settings.marker_mode:
+        config['mode'] = _pkg.app_settings.marker_mode
+    converter = PdfConverter(artifact_dict=artifacts, config=config)
     logging.info(f"Running Marker conversion on {input_path}")
-    rendered = converter(input_path)
+    try:
+        rendered = converter(input_path)
+    except SoftTimeLimitExceeded as e:
+        raise RuntimeError('Conversion stopped: it exceeded the time limit.') from e
     return converter, rendered
 
 
@@ -491,8 +500,8 @@ def convert_document(job_id, input_filename, output_filename, from_format, to_fo
 @_pkg.celery.task(
     name='tasks.convert_with_marker',
     bind=True,
-    time_limit=1200,
-    soft_time_limit=1140,
+    time_limit=_MARKER_TIME_LIMIT,
+    soft_time_limit=_MARKER_TIME_LIMIT - 60,
     acks_late=True,
     reject_on_worker_lost=True,
     max_retries=3
@@ -601,8 +610,8 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
 @_pkg.celery.task(
     name='tasks.convert_with_marker_slm',
     bind=True,
-    time_limit=1500,
-    soft_time_limit=1380,
+    time_limit=_MARKER_TIME_LIMIT + 300,  # the SLM pass runs after Marker
+    soft_time_limit=_MARKER_TIME_LIMIT + 180,
     acks_late=True,
     reject_on_worker_lost=True,
     max_retries=1,
@@ -724,8 +733,8 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
 @_pkg.celery.task(
     name='tasks.convert_with_hybrid',
     bind=True,
-    time_limit=1200,
-    soft_time_limit=1140,
+    time_limit=_MARKER_TIME_LIMIT,
+    soft_time_limit=_MARKER_TIME_LIMIT - 60,
     acks_late=True,
     reject_on_worker_lost=True,
     max_retries=3

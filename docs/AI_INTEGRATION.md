@@ -28,7 +28,7 @@ When a user selects **"PDF (High Accuracy)"** (`pdf_marker`) as the input format
 ## Fallback & Resilience
 Since AI inference is heavy and can fail:
 1. **Retry Logic**: Failed conversions are retried up to 3 times automatically.
-2. **Timeouts**: AI jobs have a higher timeout (20 minutes) compared to standard jobs (10 minutes).
+2. **Timeouts**: AI jobs have a higher timeout (`MARKER_TIME_LIMIT_SECONDS`, default 20 minutes) than standard jobs (10 minutes). Only the `prefork` pool enforces them; see [CONFIGURATION.md](CONFIGURATION.md#conversion-engines).
 3. **Error Handling**: Errors are captured and reported to the user with detailed error messages.
 4. **Degeneration guard**: Output quality is scored after every conversion; a document exceeding the `excess_output` ceilings (2,000 words/page or 10,000 chars/page — see `shared/quality.py`) is flagged. This bounds the silent repetition-loop failure mode observed once during the v1→v2 benchmark (see [`docs/archive/marker_v2_REPORT.md`](archive/marker_v2_REPORT.md)).
 

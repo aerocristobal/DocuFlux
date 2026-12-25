@@ -33,7 +33,8 @@
 **Cause**: Complex documents (huge PDFs or huge Word files) exceeded the time limit.
 **Timeouts**:
 - Standard: 10 minutes.
-- AI/Marker: 20 minutes.
+- AI/Marker: `MARKER_TIME_LIMIT_SECONDS`, 20 minutes by default and 45 on the Mac.
+- Limits are only enforced with Celery's `prefork` pool (the Mac overlay). With `--pool=solo` a stuck job runs until it finishes or the worker is restarted.
 **Solution**: Simplify the document or run locally using CLI tools if possible.
 
 ### 5. "Pandoc failed: xelatex not found"

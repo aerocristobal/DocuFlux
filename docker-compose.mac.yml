@@ -1,0 +1,78 @@
+# Apple Silicon override: the OCR model runs natively on the Mac's GPU (Metal),
+# because Docker on macOS cannot reach it. Everything else stays in containers.
+#
+# Start with ./scripts/run-mac.sh, which also runs the model server's controller.
+# Requires Docker Compose 2.24+ for !reset and !override.
+
+services:
+  redis:
+    # The controller runs on the host, so it needs a loopback route to Redis.
+    ports:
+      - "127.0.0.1:${MAC_REDIS_PORT:-6390}:6379"
+
+  web:
+    # 5000 is taken by AirPlay Receiver on macOS.
+    ports: !override
+      - "127.0.0.1:${WEB_PORT:-5080}:5000"
+
+  worker:
+    build:
+      args:
+        BUILD_GPU: "metal"
+    environment:
+      - BUILD_GPU=false
+      - MARKER_ENABLED=true
+      # The /v1 suffix is load-bearing; see docker-compose.yml.
+      - SURYA_INFERENCE_URL=http://host.docker.internal:${SURYA_HOST_PORT:-8011}/v1
+      - SURYA_INFERENCE_BACKEND=${SURYA_INFERENCE_BACKEND:-llamacpp}
+      - SURYA_MODEL_CHECKPOINT=${SURYA_MODEL_CHECKPOINT:-datalab-to/surya-ocr-2}
+      - SURYA_INFERENCE_PARALLEL=${SURYA_INFERENCE_PARALLEL:-8}
+      # Surya sends an API key only through its vllm client, which oMLX uses.
+      - VLLM_API_KEY=${OMLX_API_KEY:-EMPTY}
+      # Without a local CUDA device Marker would pick "fast" and mostly skip the
+      # OCR model.
+      - MARKER_MODE=${MARKER_MODE:-balanced}
+      - MARKER_TIME_LIMIT_SECONDS=${MARKER_TIME_LIMIT_SECONDS:-2700}
+      # Dense scans take up to about 28 s per page on an M1 Max, so reject what
+      # could not finish within the time limit.
+      - MAX_MARKER_PAGES=${MAX_MARKER_PAGES:-90}
+    # prefork, because the solo pool ignores time limits. Prefetch 1, because a
+    # job reserved behind a long one would reach Redis's one-hour redelivery
+    # and run twice.
+    command: >
+      celery -A tasks worker
+      --loglevel=info
+      --pool=prefork
+      --prefetch-multiplier=1
+      --without-mingle
+      --without-gossip
+      --concurrency=1
+      -Q gpu
+    volumes:
+      - marker-cache:/app/.cache  # Marker's helper models survive a recreate
+    deploy:
+      resources:
+        limits:
+          memory: 5G
+        reservations: !reset null
+
+  beat:
+    build:
+      args:
+        BUILD_GPU: "false"  # the default is the CUDA image
+
+  # Replaced by the native controller and model server.
+  surya-vlm:
+    profiles:
+      - never
+
+  docker-socket-proxy:
+    profiles:
+      - never
+
+  surya-controller:
+    profiles:
+      - never
+
+volumes:
+  marker-cache:

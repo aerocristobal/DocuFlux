@@ -117,7 +117,9 @@ Every field of the `Settings` class in `config.py`, by environment variable. Nam
 |---|---|---|
 | `MARKER_ENABLED` | `false` | Marker available on this worker (the GPU overlay sets `true`) |
 | `BUILD_GPU` | `false` | Build/runtime GPU flag (`auto` is treated as `false`; `scripts/build.sh auto` detects the GPU) |
-| `MAX_MARKER_PAGES` | `600` | Page limit for Marker jobs |
+| `MAX_MARKER_PAGES` | `600` | Page limit for Marker jobs (`docker-compose.mac.yml` sets `90`) |
+| `MARKER_TIME_LIMIT_SECONDS` | `1200` | Time limit for Marker and hybrid jobs, 120 to 3000; Marker+SLM gets 300 more. `docker-compose.mac.yml` sets `2700`. **Only enforced with `--pool=prefork`**, which the Mac overlay uses. The other deployments use `--pool=solo`, where Celery ignores every task time limit |
+| `MARKER_MODE` | none | `balanced` runs the OCR model on every page, `fast` only where needed. Unset: Marker picks `balanced` with a local CUDA GPU, else `fast`. The Mac overlay sets `balanced` |
 | `HYBRID_QUALITY_THRESHOLD` | `60` | Minimum quality score (0-100) Pandoc output needs in `pdf_hybrid`, else fall back to Marker |
 | `EAGER_MARKER_WARMUP` | `false` | Build the Marker client artifact dict at worker start instead of on the first conversion |
 | `MAX_SLM_CONTEXT` | `2000` | SLM context window (tokens) before sampling |
@@ -160,6 +162,10 @@ Every field of the `Settings` class in `config.py`, by environment variable. Nam
 | `SURYA_INFERENCE_URL` | worker | Inference server base URL, `http://surya-vlm:8000/v1` (the `/v1` is required) |
 | `SURYA_INFERENCE_AUTOSTART` | worker | `false`: the deployment owns the server |
 | `SURYA_MODEL`, `VLLM_GPU_MEMORY_UTILIZATION` | `surya-vlm` | Model (`datalab-to/surya-ocr-2`) and VRAM fraction (`0.85`) |
+| `SURYA_ENGINE` | `scripts/run-mac.sh`, `surya-controller` | Mac only. `llamacpp` (the `run-mac.sh` default), or `auto` or `omlx` to opt in to the external inference beta. Elsewhere leave it unset: the controller manages the `surya-vlm` container |
+| `OMLX_API_KEY`, `OMLX_URL`, `OMLX_MODEL` | `scripts/run-mac.sh` | Optional, beta: oMLX access, used only with `SURYA_ENGINE=auto` or `omlx`; defaults `http://127.0.0.1:8000` and `surya-ocr-2` |
+| `WEB_PORT`, `MAC_REDIS_PORT`, `LLAMA_PORT` | `scripts/run-mac.sh` | Loopback ports on the Mac (`5080`, `6390`, `8011`) |
+| `SURYA_INFERENCE_PARALLEL` | worker, `scripts/run-mac.sh` | Pages sent to the model at once; `8` on the Mac |
 | `WORKER_CONCURRENCY` | worker | Celery concurrency (default `1`) |
 | `DOCKER_HOST_URL`, `COMPOSE_PROJECT_NAME`, `RECONCILE_INTERVAL_SECONDS`, `CONTROLLER_HEARTBEAT_FILE` | `surya-controller` | Socket-proxy URL, Compose project used to find `surya-vlm`, reconcile interval, healthcheck heartbeat file |
 

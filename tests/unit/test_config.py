@@ -29,7 +29,7 @@ def clear_env_and_reset_settings():
         'SOCKETIO_ASYNC_MODE', 'SOCKETIO_MESSAGE_QUEUE', 'SOCKETIO_CORS_ALLOWED_ORIGINS',
         'SECRET_KEY', 'MASTER_ENCRYPTION_KEY', 'CLOUDFLARE_TUNNEL_TOKEN',
         'FLASK_ENV', 'OCR_MODE', 'SURYA_IDLE_TIMEOUT_MINUTES', 'SURYA_COLD_START_TIMEOUT_SECONDS',
-        'MARKER_ENABLED', 'BUILD_GPU', 'P_SETTINGS' # P_SETTINGS is for pydantic_settings base configuration
+        'MARKER_ENABLED', 'MARKER_MODE', 'MARKER_TIME_LIMIT_SECONDS', 'BUILD_GPU', 'P_SETTINGS' # P_SETTINGS is for pydantic_settings base configuration
     ]
     for key in keys_to_clear:
         if key in os.environ:
@@ -95,6 +95,30 @@ def test_env_variable_override():
     assert s.storage_uri == 'redis://localhost:9999/3'
     assert s.marker_enabled is True
     assert s.build_gpu is True
+
+
+def test_marker_mode_is_unset_by_default_and_validated():
+    assert Settings(_env_file=None).marker_mode is None
+    os.environ['MARKER_MODE'] = 'balanced'
+    assert Settings(_env_file=None).marker_mode == 'balanced'
+    os.environ['MARKER_MODE'] = 'turbo'
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
+
+
+def test_marker_time_limit_defaults_and_stays_below_redis_redelivery():
+    assert Settings(_env_file=None).marker_time_limit_seconds == 1200
+    os.environ['MARKER_TIME_LIMIT_SECONDS'] = '3000'
+    assert Settings(_env_file=None).marker_time_limit_seconds == 3000
+    for bad in ('3001', '60'):
+        os.environ['MARKER_TIME_LIMIT_SECONDS'] = bad
+        with pytest.raises(ValueError):
+            Settings(_env_file=None)
+
+
+def test_metal_image_starts_without_a_local_gpu():
+    os.environ['BUILD_GPU'] = 'metal'
+    assert Settings(_env_file=None).build_gpu is False
 
 
 def test_env_file_loading(tmp_path):

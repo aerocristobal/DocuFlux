@@ -71,9 +71,17 @@ class Settings(BaseSettings):
     # meet for the hybrid engine to accept it; below this, falls back to Marker.
     hybrid_quality_threshold: int = Field(60, validation_alias="HYBRID_QUALITY_THRESHOLD")
     max_marker_pages: int = Field(600, validation_alias="MAX_MARKER_PAGES")
+    # Only enforced by Celery's prefork pool; the solo pool ignores time limits.
+    # The upper bound keeps the longest job (Marker+SLM, 300 s more) under the
+    # 3600 s after which Redis redelivers an unacknowledged task.
+    marker_time_limit_seconds: int = Field(1200, ge=120, le=3000, validation_alias="MARKER_TIME_LIMIT_SECONDS")
     max_slm_context: int = Field(2000, validation_alias="MAX_SLM_CONTEXT")  # Example token limit
     slm_model_path: Optional[str] = Field(None, validation_alias="SLM_MODEL_PATH")  # No default, as it might be dynamically loaded
     marker_enabled: bool = Field(False, validation_alias="MARKER_ENABLED") # Default to False if not specified
+    # Marker conversion mode. Unset lets Marker choose: "balanced" with a local
+    # CUDA device, otherwise "fast", which mostly skips the OCR model. Set it
+    # when the GPU is on another host, where the worker cannot detect it.
+    marker_mode: Optional[Literal["fast", "balanced"]] = Field(None, validation_alias="MARKER_MODE")
     build_gpu: bool = Field(False, validation_alias="BUILD_GPU") # Default to False if not specified
     # Story 6.2: preload Marker models in the Celery worker process at
     # startup instead of on the first PDF conversion. Opt-in (defaults to
@@ -96,7 +104,7 @@ class Settings(BaseSettings):
 
     @validator('build_gpu', pre=True)
     def build_gpu_auto(cls, v):
-        if isinstance(v, str) and v.lower() == 'auto':
+        if isinstance(v, str) and v.lower() in ('auto', 'metal'):
             return False
         return v
 
