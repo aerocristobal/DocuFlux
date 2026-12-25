@@ -1,11 +1,21 @@
 {
   "manifest_version": 3,
   "name": "DocuFlux Capture",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Capture authenticated web content and send to DocuFlux for conversion",
-  "permissions": ["activeTab", "storage", "scripting"],
-  "host_permissions": ["https://cdn2.percipio.com/*", "*://*.percipio.com/*"],
-  "optional_host_permissions": ["<all_urls>"],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://cdn2.percipio.com/*",
+    "*://*.percipio.com/*"
+  ],
+  "optional_host_permissions": [
+    "<all_urls>"
+  ],
   "background": {
     "service_worker": "background.js"
   },
@@ -18,10 +28,16 @@
   },
   "content_scripts": [
     {
-      "matches": ["https://cdn2.percipio.com/*", "*://*.percipio.com/*"],
-      "js": ["percipio-frame.js"],
+      "matches": [
+        "https://cdn2.percipio.com/*",
+        "*://*.percipio.com/*"
+      ],
+      "js": [
+        "percipio-frame.js"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     }
-  ]
+  ],
+  "minimum_chrome_version": "120"
 }

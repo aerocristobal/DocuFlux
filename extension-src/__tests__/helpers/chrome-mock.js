@@ -1,58 +1,68 @@
 /**
- * Mock chrome.* APIs for testing extension code in Node.js.
+ * Mock extension APIs for testing in Node.js. Like Chrome's, each call returns a promise
+ * and also accepts a callback. Tests override individual functions where they need to.
  */
 
-const storage = {};
+function area() {
+  let data = {};
+  return {
+    async get(keys) {
+      const defaults = typeof keys === 'string' ? { [keys]: undefined }
+        : Array.isArray(keys) ? Object.fromEntries(keys.map(k => [k, undefined])) : keys;
+      const found = {};
+      for (const [k, fallback] of Object.entries(defaults)) {
+        const value = k in data ? data[k] : fallback;
+        if (value !== undefined) found[k] = structuredClone(value);
+      }
+      return found;
+    },
+    async set(items) { Object.assign(data, structuredClone(items)); },
+    async remove(keys) { for (const k of [].concat(keys)) delete data[k]; },
+    _clear() { data = {}; },
+  };
+}
 
-const chrome = {
-  storage: {
-    local: {
-      get(keys, callback) {
-        const result = {};
-        if (typeof keys === 'string') {
-          result[keys] = storage[keys];
-        } else if (Array.isArray(keys)) {
-          for (const k of keys) result[k] = storage[k];
-        } else if (typeof keys === 'object') {
-          for (const [k, def] of Object.entries(keys)) {
-            result[k] = storage[k] !== undefined ? storage[k] : def;
-          }
-        }
-        if (callback) callback(result);
-        return Promise.resolve(result);
-      },
-      set(items, callback) {
-        Object.assign(storage, items);
-        if (callback) callback();
-        return Promise.resolve();
-      },
-      _clear() { for (const k of Object.keys(storage)) delete storage[k]; },
-    },
-  },
-  runtime: {
-    lastError: null,
-    sendMessage(msg, callback) { if (callback) callback({}); },
-    onMessage: { addListener() {} },
-    onInstalled: { addListener() {} },
-    onStartup: { addListener() {} },
-  },
-  tabs: {
-    query(opts, callback) { callback([{ id: 1, url: 'https://example.com' }]); },
-    sendMessage(tabId, msg, callback) { if (callback) callback({}); },
-    captureVisibleTab(windowId, opts, callback) {
-      callback('data:image/jpeg;base64,/9j/mock');
-    },
-  },
-  scripting: {
-    executeScript() { return Promise.resolve([{}]); },
-  },
-  action: {
-    onClicked: { addListener() {} },
-  },
+function event() {
+  const listeners = [];
+  return {
+    addListener: fn => listeners.push(fn),
+    emit: (...args) => listeners.forEach(fn => fn(...args)),
+    _clear() { listeners.length = 0; },
+  };
+}
+
+const withCallback = fn => (...args) => {
+  const callback = typeof args.at(-1) === 'function' ? args.pop() : null;
+  const promise = Promise.resolve(fn(...args));
+  if (callback) promise.then(callback);
+  return promise;
 };
 
-if (typeof globalThis !== 'undefined') {
-  globalThis.chrome = chrome;
-}
+const chrome = {
+  storage: { local: area(), session: area(), onChanged: event() },
+  runtime: {
+    id: 'test-extension',
+    lastError: null,
+    sendMessage: withCallback(() => ({})),
+    onMessage: event(), onInstalled: event(), onStartup: event(),
+  },
+  tabs: {
+    query: withCallback(() => [{ id: 1, url: 'https://example.com' }]),
+    get: async id => ({ id, windowId: 1, active: true }),
+    sendMessage: async () => ({}),
+    captureVisibleTab: async () => 'data:image/jpeg;base64,c2hvdA==',
+    onRemoved: event(),
+  },
+  alarms: {
+    _set: new Map(),
+    async create(name, info) { this._set.set(name, info); },
+    async clear(name) { return this._set.delete(name); },
+    onAlarm: event(),
+  },
+  permissions: { contains: async () => false },
+  scripting: { executeScript: async () => [{}] },
+};
+
+globalThis.chrome = chrome;
 
 module.exports = chrome;

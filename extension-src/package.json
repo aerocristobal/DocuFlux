@@ -1,11 +1,11 @@
 {
   "name": "docuflux-capture",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "DocuFlux browser extension for capturing authenticated web content",
   "dependencies": {
     "dompurify": "3.5.2",
-    "socket.io-client": "4.8.3"
+    "turndown": "7.2.5"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",

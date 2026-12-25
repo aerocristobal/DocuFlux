@@ -1,9 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 
-// Mock DOMPurify globally (content.js expects it as a global)
-globalThis.DOMPurify = {
-  sanitize(html) { return html; }, // pass through for testing
-};
+// The real libraries, as content.js finds them in the page
+globalThis.DOMPurify = require('dompurify')(window);
+globalThis.TurndownService = require('turndown');
 
 // jsdom doesn't support innerText — polyfill it as textContent for testing
 if (!('innerText' in HTMLElement.prototype)) {
@@ -45,6 +44,26 @@ describe('findContentElement', () => {
     expect(result.method).toBe('generic');
   });
 
+  it('prefers the main content to a teaser that comes first', () => {
+    document.body.innerHTML = `<article id="teaser">${'t'.repeat(150)}</article><main>${'x'.repeat(5000)}</main>`;
+    expect(content.findContentElement().element.tagName).toBe('MAIN');
+  });
+
+  it('takes the article rather than the page furniture around it', () => {
+    document.body.innerHTML = `<main><nav>${'n'.repeat(200)}</nav><article>${'x'.repeat(5000)}</article></main>`;
+    expect(content.findContentElement().element.tagName).toBe('ARTICLE');
+  });
+
+  it('keeps every article when a page is a list of them', () => {
+    document.body.innerHTML = `<main>${`<article>${'x'.repeat(500)}</article>`.repeat(5)}</main>`;
+    expect(content.findContentElement().element.tagName).toBe('MAIN');
+  });
+
+  it('does not use Kindle selectors on other sites', () => {
+    document.body.innerHTML = `<div data-page-number="1">1</div><article>${'x'.repeat(200)}</article>`;
+    expect(content.findContentElement().method).toBe('generic');
+  });
+
   it('skips generic elements with too little text', () => {
     document.body.innerHTML = '<article>short</article>';
     const result = content.findContentElement();
@@ -73,15 +92,15 @@ describe('elementToMarkdown', () => {
     const div = document.createElement('div');
     div.innerHTML = '<a href="https://example.com">click</a>';
     const md = content.elementToMarkdown(div);
-    expect(md).toContain('[click](https://example.com)');
+    expect(md).toContain('[click](https://example.com/)');
   });
 
   it('converts lists to markdown', () => {
     const div = document.createElement('div');
     div.innerHTML = '<ul><li>one</li><li>two</li></ul>';
     const md = content.elementToMarkdown(div);
-    expect(md).toContain('- one');
-    expect(md).toContain('- two');
+    expect(md).toMatch(/^-\s+one$/m);
+    expect(md).toMatch(/^-\s+two$/m);
   });
 
   it('converts code elements', () => {
@@ -104,5 +123,71 @@ describe('elementToMarkdown', () => {
     const md = content.elementToMarkdown(div);
     // Should not have more than 2 consecutive newlines
     expect(md).not.toMatch(/\n{3,}/);
+  });
+
+  const md = html => {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    return content.elementToMarkdown(div);
+  };
+
+  it('fences code blocks, with or without an inner code element', () => {
+    expect(md('<pre><code class="language-js">a()\n  b()</code></pre>')).toBe('```js\na()\n  b()\n```');
+    expect(md('<pre>a()\n  <b>b()</b></pre>')).toBe('```\na()\n  b()\n```');
+  });
+
+  it('converts tables, escaping pipes and joining lines in cells', () => {
+    expect(md('<table><tr><th>A</th><th>B</th></tr><tr><td>1|2</td><td><p>x</p><p><b>y</b></p></td></tr></table>'))
+      .toBe('| A | B |\n| --- | --- |\n| 1\\|2 | x **y** |');
+  });
+
+  it('keeps the content of a table used for layout', () => {
+    const out = md('<table><tr><td><h2>Heading</h2><p>Body</p></td></tr></table>');
+    expect(out).toContain('## Heading');
+    expect(out).toContain('Body');
+    expect(out).not.toContain('|');
+  });
+
+  it('nests and numbers lists', () => {
+    const out = md('<ol><li>one<ul><li>inner</li></ul></li><li>two</li></ol>');
+    expect(out).toMatch(/^1\.\s+one\n\s+-\s+inner\n2\.\s+two$/);
+  });
+
+  it('keeps bold intact after a line break', () => {
+    expect(md('<p>a<br><strong>b</strong></p>')).toMatch(/^a\s*\n\*\*b\*\*$/);
+  });
+
+  it('makes links absolute and drops scripts', () => {
+    expect(md('<a href="/x">l</a><script>evil()</script>')).toBe(`[l](${location.origin}/x)`);
+    expect(md('<a href="javascript:evil()">l</a>')).not.toContain('javascript');
+  });
+
+  it('puts a captured image where it was on the page', () => {
+    const div = document.createElement('div');
+    div.innerHTML = '<p>before</p><img alt="Fig" src="blob:x"><p>after</p><img src="data:image/png;base64,AA==">';
+    const names = new Map([[div.querySelector('img'), 'img_1_0.jpg']]);
+    expect(content.elementToMarkdown(div, names)).toBe('before\n\n![Fig](img_1_0.jpg)\n\nafter');
+  });
+});
+
+describe('captureImages', () => {
+  const image = src => {
+    const img = document.createElement('img');
+    img.src = src;
+    Object.defineProperty(img, 'naturalWidth', { value: 100 });
+    Object.defineProperty(img, 'naturalHeight', { value: 100 });
+    return img;
+  };
+
+  it('asks the background for images the page may not read, and counts the rest', async () => {
+    const div = document.createElement('div');
+    div.append(image('https://cdn.test/ok.png'), image('https://cdn.test/no.png'));
+    HTMLCanvasElement.prototype.getContext = () => { throw new Error('tainted'); };
+    chrome.runtime.sendMessage = async m => ({ dataUrl: m.url.includes('ok') ? 'data:image/png;base64,AA==' : null });
+    const { images, skipped, names } = await content.captureImages(div);
+    expect(skipped).toBe(1);
+    expect(images).toHaveLength(1);
+    expect(images[0].filename).toMatch(/^img_\d+_0\.png$/);
+    expect(names.get(div.firstChild)).toBe(images[0].filename);
   });
 });

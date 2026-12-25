@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 // Setup chrome mock before importing background
 require('./helpers/chrome-mock');
 
-const { generateId } = require('../background.js');
+const { generateId } = require('../delivery.js');
 
 describe('generateId', () => {
   it('returns a 32-character hex string', () => {

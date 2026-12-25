@@ -18,7 +18,12 @@ const DIST_CHROME = path.join(ROOT, 'dist', 'chrome');
 const DIST_FIREFOX = path.join(ROOT, 'dist', 'firefox');
 
 const SHARED_EXTENSIONS = ['.js', '.html', '.css'];
-const EXCLUDED_FILES = ['vitest.config.js', 'package.json', 'package-lock.json'];
+const EXCLUDED_FILES = ['vitest.config.js', 'eslint.config.js'];
+
+const VENDOR_FILES = {
+  'dompurify/dist/purify.min.js': 'purify.min.js',
+  'turndown/dist/turndown.js': 'turndown.js',
+};
 
 function clean(dir) {
   if (fs.existsSync(dir)) {
@@ -41,25 +46,13 @@ function copySharedFiles(destDir) {
     }
   }
 
-  // Copy vendor/ files (purify.min.js, socket.io.min.js)
-  const vendorDir = path.join(SRC, 'vendor');
-  if (fs.existsSync(vendorDir)) {
-    for (const entry of fs.readdirSync(vendorDir)) {
-      copyFile(path.join(vendorDir, entry), path.join(destDir, entry));
+  for (const [from, to] of Object.entries(VENDOR_FILES)) {
+    const source = path.join(SRC, 'node_modules', from);
+    if (!fs.existsSync(source)) {
+      console.error(`ERROR: ${from} not found. Run: npm ci --prefix extension-src`);
+      process.exit(1);
     }
-  }
-
-  // Copy vendor files from node_modules if available (overrides vendor/)
-  const nodeModules = path.join(SRC, 'node_modules');
-  if (fs.existsSync(nodeModules)) {
-    const purifyPath = path.join(nodeModules, 'dompurify', 'dist', 'purify.min.js');
-    if (fs.existsSync(purifyPath)) {
-      copyFile(purifyPath, path.join(destDir, 'purify.min.js'));
-    }
-    const socketPath = path.join(nodeModules, 'socket.io-client', 'dist', 'socket.io.min.js');
-    if (fs.existsSync(socketPath)) {
-      copyFile(socketPath, path.join(destDir, 'socket.io.min.js'));
-    }
+    copyFile(source, path.join(destDir, to));
   }
 }
 

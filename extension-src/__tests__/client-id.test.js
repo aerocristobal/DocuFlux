@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 
 require('./helpers/chrome-mock');
 
-const { getClientId } = require('../background.js');
+const { getClientId } = require('../delivery.js');
 
 describe('getClientId', () => {
   beforeEach(() => {
