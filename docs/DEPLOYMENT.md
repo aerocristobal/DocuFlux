@@ -55,7 +55,7 @@ Environment variables are managed via `docker-compose.yml`. For production, it i
     ```bash
     docker-compose up -d --build
     ```
-    The base file is the GPU topology: it starts `redis`, `web`, `worker` (heavy lane, `gpu` queue), `worker-light` (Pandoc, OCR, metadata, maintenance), `beat`, `mcp-server`, `surya-vlm`, and the Surya lifecycle services `surya-controller` and `docker-socket-proxy`. On a CPU-only host add the CPU overlay and set `OCR_MODE=cpu_only`:
+    The base file is the GPU topology: it starts `redis`, `web`, `worker` (heavy lane, `gpu` queue), `worker-light` (Pandoc, OCR, metadata, maintenance), `beat`, `mcp-server`, `surya-vlm`, and the Surya lifecycle services `surya-controller` and `docker-socket-proxy`. On a CPU-only host add the CPU overlay, which also sets `OCR_MODE=cpu_only`:
     ```bash
     docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up -d --build
     ```

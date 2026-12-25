@@ -1,45 +1,50 @@
-# CPU Profile Override
-# Usage: docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up
-# Or: docker-compose --profile cpu up (if profiles added to main compose file)
+# CPU overlay: no GPU, no Marker, no inference server.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
+#
+# Only differences from docker-compose.yml belong here. Everything else (Redis
+# URLs, secrets, build context) is inherited; copies drift out of date.
 
 services:
+  web:
+    environment:
+      - OCR_MODE=cpu_only
+
   worker:
-    image: worker:cpu
+    image: worker:cpu  # the tag scripts/build.sh cpu produces
     build:
-      context: ./worker
-      dockerfile: Dockerfile
       args:
         BUILD_GPU: "false"
     environment:
-      - CELERY_BROKER_URL=redis://redis:6379/0
-      - CELERY_RESULT_BACKEND=redis://redis:6379/0
-      - REDIS_METADATA_URL=redis://redis:6379/1
       - MARKER_ENABLED=false
       - BUILD_GPU=false
-    command: celery -A tasks worker --loglevel=info --pool=solo --without-mingle --without-gossip -Q high_priority,default
+      - OCR_MODE=cpu_only
+    # Nothing uses the gpu queue here, so help worker-light instead.
+    command: celery -A tasks worker --loglevel=info --pool=solo --without-mingle --without-gossip --concurrency=1 -Q high_priority,default
     deploy:
       resources:
         limits:
           cpus: '2.0'
           memory: 2G  # CPU-only needs much less memory (Epic 21.4)
-      # No GPU reservations for CPU profile
-    profiles:
-      - cpu
+        reservations: !reset null  # the base reserves an NVIDIA device
 
-  # surya-vlm lives in the base file because the base deployment is the GPU
-  # topology (its worker reserves an NVIDIA device). CPU-only hosts must never
-  # try to allocate a GPU for the inference server, so this override adds a
-  # profile that nothing activates — the union makes the service non-default,
-  # keeping it out of `docker compose up` on CPU-only deployments. The worker
-  # override above keeps MARKER_ENABLED=false, so the SURYA_INFERENCE_* env it
-  # inherits from the base worker is inert.
+  worker-light:
+    environment:
+      - OCR_MODE=cpu_only
+
+  beat:
+    build:
+      args:
+        BUILD_GPU: "false"  # the default is the CUDA image
+    environment:
+      - OCR_MODE=cpu_only
+
+  # The base deployment is the GPU topology. Nothing activates the "never"
+  # profile, which keeps the inference server, its controller and the
+  # Docker-socket proxy off CPU-only hosts.
   surya-vlm:
     profiles:
       - never
 
-  # The on-demand lifecycle has nothing to manage without surya-vlm, so keep the
-  # controller and the Docker-socket proxy off CPU-only hosts entirely (no
-  # needless host Docker socket exposure). Use OCR_MODE=cpu_only there.
   docker-socket-proxy:
     profiles:
       - never
@@ -47,7 +52,3 @@ services:
   surya-controller:
     profiles:
       - never
-
-  beat:
-    profiles:
-      - cpu
