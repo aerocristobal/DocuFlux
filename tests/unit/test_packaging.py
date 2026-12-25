@@ -446,15 +446,20 @@ def test_mac_worker_enforces_a_time_limit_its_page_cap_fits():
 # ── Compose overlays, as `docker compose` merges them ────────────────────────
 
 
-def _compose(overlay):
-    """The services `docker compose -f base -f overlay up` would run."""
+def _compose(overlay=None, **variables):
+    """The services `docker compose -f base [-f overlay] up` would run."""
     if not shutil.which('docker'):
         pytest.skip('docker is not installed')
     env = {**os.environ, 'REDIS_PASSWORD': 'pw', 'SECRET_KEY': 's', 'MCP_SECRET': 'm'}
-    env.pop('COMPOSE_PROFILES', None)
+    for name in ('COMPOSE_PROFILES', 'OCR_MODE', 'SURYA_IDLE_TIMEOUT_MINUTES',
+                 'SURYA_COLD_START_TIMEOUT_SECONDS'):
+        env.pop(name, None)
+    env.update(variables)
+    files = ['-f', 'docker-compose.yml']
+    if overlay:
+        files += ['-f', f'docker-compose.{overlay}.yml']
     out = subprocess.run(
-        ['docker', 'compose', '--env-file', os.devnull, '-f', 'docker-compose.yml',
-         '-f', f'docker-compose.{overlay}.yml', 'config', '--format', 'json'],
+        ['docker', 'compose', '--env-file', os.devnull, *files, 'config', '--format', 'json'],
         cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)['services']
@@ -478,6 +483,35 @@ def test_overlay_keeps_the_redis_password_and_repo_root_context(overlay):
                 assert value.startswith('redis://:pw@'), f'{name}: {key} has no password'
         if 'worker/Dockerfile' in (service.get('build') or {}).get('dockerfile', ''):
             assert service['build']['context'] == str(REPO_ROOT), name
+
+
+# Which service reads which on-demand OCR setting.
+_OCR_SETTINGS = {
+    'web': {'OCR_MODE', 'SURYA_IDLE_TIMEOUT_MINUTES'},
+    'worker': {'OCR_MODE', 'SURYA_COLD_START_TIMEOUT_SECONDS'},
+    'surya-controller': {'OCR_MODE', 'SURYA_IDLE_TIMEOUT_MINUTES'},
+}
+
+
+@pytest.mark.parametrize('overlay', [None, 'gpu', 'mac'])
+def test_ocr_settings_reach_the_services_that_read_them(overlay):
+    defaults = {'OCR_MODE': 'on_demand', 'SURYA_IDLE_TIMEOUT_MINUTES': '15',
+                'SURYA_COLD_START_TIMEOUT_SECONDS': '600'}
+    custom = {'OCR_MODE': 'cpu_only', 'SURYA_IDLE_TIMEOUT_MINUTES': '7',
+              'SURYA_COLD_START_TIMEOUT_SECONDS': '90'}
+    for expected, variables in ((defaults, {}), (custom, custom)):
+        services = _compose(overlay, **variables)
+        for name, keys in _OCR_SETTINGS.items():
+            if name not in services:  # native on a Mac
+                continue
+            for key in keys:
+                assert services[name]['environment'][key] == expected[key], f'{name}: {key}'
+
+
+def test_cpu_overlay_ignores_an_on_demand_ocr_mode():
+    services = _compose('cpu', OCR_MODE='on_demand')
+    for name in ('web', 'worker'):
+        assert services[name]['environment']['OCR_MODE'] == 'cpu_only', name
 
 
 def test_cpu_overlay_needs_no_gpu():

@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
 ## On-Demand OCR Settings
 
-These settings control the Surya (Marker) lifecycle on Docker Compose (see [ARCHITECTURE.md](ARCHITECTURE.md) §7.3). They seed `settings:ocr` in Redis; an admin can override mode and timeouts at runtime via `PUT /api/v1/admin/ocr-settings`.
+These settings control the Surya (Marker) lifecycle on Docker Compose (see [ARCHITECTURE.md](ARCHITECTURE.md) §7.3). Set them in the environment that runs `docker compose`. An admin can override the mode and idle timeout at runtime via the dashboard or `PUT /api/v1/admin/ocr-settings`; the override is saved in Redis (`settings:ocr`) and wins over the environment from then on. The CPU overlay always sets `cpu_only`.
 
 | Setting (env var) | Default | Meaning |
 |---|---|---|

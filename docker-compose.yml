@@ -49,6 +49,8 @@ services:
       - ADMIN_API_SECRET=${ADMIN_API_SECRET:-}
       - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-false}
       - BEHIND_PROXY=${BEHIND_PROXY:-false}
+      - OCR_MODE=${OCR_MODE:-on_demand}
+      - SURYA_IDLE_TIMEOUT_MINUTES=${SURYA_IDLE_TIMEOUT_MINUTES:-15}
       # Epic 5: Storage backend (default: local filesystem)
       # Set STORAGE_BACKEND=s3 to use S3-compatible storage
       # - STORAGE_BACKEND=s3
@@ -118,6 +120,8 @@ services:
       - SURYA_INFERENCE_URL=http://surya-vlm:8000/v1
       - SURYA_INFERENCE_AUTOSTART=false
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-1}
+      - OCR_MODE=${OCR_MODE:-on_demand}
+      - SURYA_COLD_START_TIMEOUT_SECONDS=${SURYA_COLD_START_TIMEOUT_SECONDS:-600}
       # Epic 5: Storage backend (default: local filesystem)
       # - STORAGE_BACKEND=s3
       # - S3_BUCKET=docuflux-storage
@@ -422,6 +426,8 @@ services:
       - REDIS_METADATA_URL=redis://:${REDIS_PASSWORD}@redis:6379/1
       - DOCKER_HOST_URL=http://docker-socket-proxy:2375
       - COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-}
+      - OCR_MODE=${OCR_MODE:-on_demand}
+      - SURYA_IDLE_TIMEOUT_MINUTES=${SURYA_IDLE_TIMEOUT_MINUTES:-15}
       - CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
     depends_on:
       redis:
