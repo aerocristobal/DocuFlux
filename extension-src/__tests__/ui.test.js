@@ -20,7 +20,7 @@ const SESSION = {
 async function open(page, state = {}) {
   session = state.session ?? null;
   tab = 'tab' in state ? state.tab : { id: 4, windowId: 1, url: 'https://docs.test/1', title: 'Page title' };
-  document.documentElement.innerHTML = read(page).replace(/<script.*<\/script>/g, '');
+  document.documentElement.innerHTML = read(page);   // scripts set this way never run
   chrome.storage.onChanged._clear();
   sent = [];
   chrome.tabs.query = async () => [tab];

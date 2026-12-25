@@ -68,6 +68,7 @@
         const rows = [...table.rows].map(row => [...row.cells]);
         const columns = Math.max(0, ...rows.map(row => row.length));
         if (columns < 2 || table.querySelector('table')) return `\n\n${content}\n\n`;
+        // Turndown has already escaped backslashes in text; doing it again would undo its escapes.
         const cell = td => (td ? turndown.turndown(td) : '')
           .replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim();
         const line = row => `| ${Array.from({ length: columns }, (_, i) => cell(row[i])).join(' | ')} |`;
