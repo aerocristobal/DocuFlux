@@ -84,6 +84,11 @@ def _file_count(meta):
         return 1
 
 
+def capture_download_url(job_id, meta):
+    """Where a browser downloads a finished capture: a ZIP when it has images."""
+    return f"/download_zip/{job_id}" if _file_count(meta) > 1 else f"/download/{job_id}"
+
+
 def render_capture_jobs(job_ids, limit=None):
     """Shape a list of capture job ids into the API's response payload.
 
@@ -112,7 +117,7 @@ def render_capture_jobs(job_ids, limit=None):
         is_zip = file_count > 1
         download_url = None
         if meta.get('status') == 'SUCCESS':
-            download_url = f"/download_zip/{jid}" if is_zip else f"/download/{jid}"
+            download_url = capture_download_url(jid, meta)
         jobs_data.append({
             'id': jid,
             'filename': meta.get('filename'),

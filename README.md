@@ -240,7 +240,8 @@ curl -X POST http://localhost:5000/api/v1/capture/sessions/$SESSION/pages \
 # 3. Finish and assemble
 curl -X POST http://localhost:5000/api/v1/capture/sessions/$SESSION/finish
 
-# 4. Poll the returned job_id with /api/v1/status/{job_id}
+# 4. Poll until job_status is "success", then fetch download_url
+curl http://localhost:5000/api/v1/capture/sessions/$SESSION/status
 ```
 
 ## Kubernetes

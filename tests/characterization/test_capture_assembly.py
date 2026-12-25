@@ -83,7 +83,7 @@ class TestTextAssembly:
         """Screenshots exist for the OCR path; inlining them into text output is noise."""
         redis.hgetall.return_value = make_session_meta()
         redis.lrange.return_value = [make_page(
-            0, 'text',
+            0, 'A page whose own text was readable, so the screenshot adds nothing.',
             images=[{'filename': 'shot.png', 'b64': png_b64(), 'is_screenshot': True}],
         )]
 
@@ -315,14 +315,15 @@ class TestFailurePath:
         assert 'No pages found' in meta['error']
         assert meta['progress'] == '0'
 
-    def test_failed_job_metadata_expires_in_ten_minutes(self, storage, redis, job_meta):
+    def test_failed_job_metadata_outlives_the_retry_window(self, storage, redis, job_meta):
+        """Was ten minutes, before a failed session could be finished again."""
         redis.hgetall.return_value = make_session_meta()
         redis.lrange.return_value = []
 
         with pytest.raises(ValueError):
             tasks.assemble_capture_session(SESSION, JOB)
 
-        redis.expire.assert_any_call(f'job:{JOB}', 600)
+        redis.expire.assert_any_call(f'job:{JOB}', 3600)
 
     def test_error_message_is_truncated_to_500_characters(self, storage, redis, job_meta):
         redis.hgetall.return_value = make_session_meta()

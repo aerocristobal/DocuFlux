@@ -49,3 +49,17 @@ Feature: Capturing a document from an authenticated web reader
     When I finish the session
     Then the session is finished
     And an assembly task is queued
+
+  Scenario: Pages captured only as pictures are read without being asked
+    # Canvas readers expose no text; nobody should have to know that in advance.
+    Given an active capture session
+    And a page that could only be captured as a screenshot
+    When I finish the session
+    Then the session is finished
+    And text recognition is queued before assembly
+
+  Scenario: A session whose assembly failed can be finished again
+    Given a capture session whose assembly failed
+    When I finish the session
+    Then the session is finished
+    And an assembly task is queued

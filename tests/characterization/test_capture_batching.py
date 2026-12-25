@@ -55,7 +55,7 @@ def marker_pipeline():
 
 class TestEmptyBatches:
 
-    def test_batch_with_no_images_writes_an_empty_file_and_completes(
+    def test_page_without_an_image_contributes_its_text(
         self, storage, redis, job_meta
     ):
         redis.lrange.return_value = [make_page(0, 'text only')]
@@ -63,7 +63,7 @@ class TestEmptyBatches:
         result = tasks.process_capture_batch(SESSION, JOB, 0, 0, 1)
 
         assert result == {'status': 'success', 'images': 0}
-        assert read_batch_md(storage) == ''
+        assert read_batch_md(storage) == 'text only'
 
     def test_empty_batch_still_counts_as_done(self, storage, redis, job_meta):
         """Assembly waits on batches_done; an empty batch that never increments hangs it."""
@@ -73,7 +73,7 @@ class TestEmptyBatches:
 
         redis.hincrby.assert_any_call(f'capture:session:{SESSION}', 'batches_done', 1)
 
-    def test_undecodable_images_fall_back_to_the_empty_path(self, storage, redis, job_meta):
+    def test_undecodable_images_fall_back_to_the_page_text(self, storage, redis, job_meta):
         redis.lrange.return_value = [make_page(
             0, 'text', images=[{'filename': 'x.png', 'b64': 'not-base64!!'}],
         )]
@@ -81,7 +81,7 @@ class TestEmptyBatches:
         result = tasks.process_capture_batch(SESSION, JOB, 0, 0, 1)
 
         assert result == {'status': 'success', 'images': 0}
-        assert read_batch_md(storage) == ''
+        assert read_batch_md(storage) == 'text'
 
 
 class TestImageNaming:
@@ -156,8 +156,8 @@ class TestProgress:
         redis.lrange.return_value = [make_page(0, 'p', images=[
             {'filename': 's.png', 'b64': png_b64(), 'is_screenshot': True}])]
         redis.incrby.return_value = 0
-        redis.hget.side_effect = lambda key, field: {'batches_queued': '4',
-                                                     'batches_done': '2'}.get(field)
+        redis.hget.side_effect = lambda key, field: {'batches_queued': '4'}.get(field)
+        redis.hincrby.return_value = 2   # batches_done, counting this one
         set_marker_output('x', [])
 
         tasks.process_capture_batch(SESSION, JOB, 0, 0, 1)
@@ -168,8 +168,8 @@ class TestProgress:
         redis.lrange.return_value = [make_page(0, 'p', images=[
             {'filename': 's.png', 'b64': png_b64(), 'is_screenshot': True}])]
         redis.incrby.return_value = 0
-        redis.hget.side_effect = lambda key, field: {'batches_queued': '2',
-                                                     'batches_done': '2'}.get(field)
+        redis.hget.side_effect = lambda key, field: {'batches_queued': '2'}.get(field)
+        redis.hincrby.return_value = 2   # batches_done, counting this one
         set_marker_output('x', [])
 
         tasks.process_capture_batch(SESSION, JOB, 0, 0, 1)

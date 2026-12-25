@@ -88,6 +88,7 @@ def _at_limit(mock_redis, ctx):
     import web.app as web_app
     meta = _session_meta(page_count=web_app.app_settings.max_capture_pages)
     mock_redis.hgetall.return_value = meta
+    mock_redis.sismember.return_value = False   # a new page, not a re-send
     ctx['session_id'] = str(uuid.uuid4())
     return meta
 
@@ -100,6 +101,20 @@ def _page_seen(mock_redis, ctx, sequence):
     # gains falsy defaults.
     mock_redis.sismember.return_value = True
     ctx['duplicate_sequence'] = sequence
+
+
+@given('a capture session whose assembly failed', target_fixture='session')
+def _failed(mock_redis, ctx):
+    meta = _session_meta(status='failed', page_count=3)
+    mock_redis.hgetall.return_value = meta
+    ctx['session_id'] = str(uuid.uuid4())
+    return meta
+
+
+@given('a page that could only be captured as a screenshot')
+def _screenshot_page(mock_redis, ctx):
+    ctx['session_meta'].update(page_count='1', needs_ocr='true')
+    mock_redis.hgetall.return_value = ctx['session_meta']
 
 
 @given(parsers.parse('{count:d} pages have been captured'))
@@ -159,8 +174,10 @@ def _page_ok(ctx):
 
 @then('the page is not stored a second time')
 def _not_duplicated(mock_redis, ctx):
-    stored = [c for c in mock_redis.rpush.call_args_list if ':pages' in str(c.args[0])]
-    assert stored == [], 'a duplicate page was appended to the session'
+    # Pages are appended through a transaction, so that is where a duplicate would show.
+    pipe = mock_redis.pipeline.return_value
+    assert not pipe.rpush.called, 'a duplicate page was appended to the session'
+    assert not mock_redis.rpush.called
 
 
 @then('finishing is refused as unprocessable')
@@ -172,6 +189,12 @@ def _finish_refused(ctx):
 def _finished_ok(ctx):
     # 202: assembly is queued, not done.
     assert ctx['response'].status_code == 202, ctx['response'].get_data(as_text=True)
+
+
+@then('text recognition is queued before assembly')
+def _ocr_queued(ctx):
+    dispatched = [c[0][0] for c in ctx['celery'].send_task.call_args_list]
+    assert dispatched == ['tasks.process_capture_batch', 'tasks.assemble_capture_session']
 
 
 @then('an assembly task is queued')

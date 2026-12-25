@@ -68,7 +68,8 @@ These endpoints require no authentication:
 - `POST /api/v1/capture/sessions/{id}/pages` — upload pages
 - `POST /api/v1/capture/sessions/{id}/images` — upload images
 - `POST /api/v1/capture/sessions/{id}/finish` — finalize session
-- `GET /api/v1/capture/sessions/{id}/status` — session status
+- `GET /api/v1/capture/sessions/{id}/status` — session and job status
+- `GET /api/v1/capture/health` — reachability check
 - `GET /api/v1/admin/surya` — read-only Surya lifecycle state
 - `GET /api/v1/admin/ocr-settings` — read-only OCR settings
 - `GET /healthz`, `GET /readyz`, `GET /api/health`, `GET /api/status/services`
@@ -84,6 +85,8 @@ Endpoints have per-route rate limits enforced via Redis-backed Flask-Limiter:
 | `POST /api/v1/capture/sessions/{id}/pages` | 1000/hour |
 | `POST /api/v1/capture/sessions/{id}/images` | 2000/hour |
 | `POST /api/v1/capture/sessions/{id}/finish` | 200/hour |
+| `GET /api/v1/capture/sessions/{id}/status` | 3600/hour |
+| `GET /api/v1/capture/health` | 600/hour |
 | `POST /api/v1/webhooks` | 60/hour |
 | `POST /api/v1/auth/keys` | 10/hour |
 | `DELETE /api/v1/auth/keys/{key}` | 30/hour |
@@ -399,9 +402,13 @@ Submit a captured page to a session.
 {"status": "accepted", "page_count": 5}
 ```
 
-Duplicate pages (same `page_sequence`) return `{"status": "duplicate", "page_count": 5}`.
+Duplicate pages (same `page_sequence`) return `{"status": "duplicate", "page_count": 5}`, so a page can safely be re-sent.
 
-**Error Responses**: 404 (session not found), 409 (session not active), 422 (max pages reached)
+The document follows `page_sequence`, an integer that increases in capture order. Pages without one follow `page_hint`.
+
+Each entry in `images` has a `filename`, an optional `alt` and `is_screenshot`, and either `b64` (a data URL) or `ref` (from the images endpoint). A page with under 50 characters of text and a screenshot is read with OCR, whether or not the session set `force_ocr`.
+
+**Error Responses**: 400 (malformed `images` or `page_sequence`), 404 (session not found), 409 (session not active), 422 (max pages reached), 503 (session busy, retry)
 
 ---
 
@@ -437,29 +444,46 @@ Finalize capture session and queue assembly into a document.
 {"job_id": "uuid", "status": "assembling", "status_url": "/api/v1/status/{job_id}"}
 ```
 
-**Error Responses**: 404 (not found), 409 (already finished), 422 (no pages captured)
+If assembly failed, call this again within an hour to retry; captured pages are kept until a document exists.
+
+**Error Responses**: 404 (not found), 409 (already finished), 422 (no pages captured), 503 (session busy, retry)
 
 ---
 
 #### GET /api/v1/capture/sessions/{session_id}/status
 
-Poll capture session status.
+Poll a capture session and the job assembling it.
 
 **Success Response (200 OK)**:
 
 ```json
 {
   "session_id": "uuid",
-  "status": "active",
+  "status": "finished",
   "page_count": 5,
   "title": "My Document",
   "to_format": "markdown",
+  "batches_queued": 1,
+  "batches_done": 1,
   "job_id": "uuid",
-  "status_url": "/api/v1/status/{job_id}"
+  "status_url": "/api/v1/status/{job_id}",
+  "job_status": "success",
+  "progress": 100,
+  "download_url": "/download/{job_id}"
 }
 ```
 
+`status` is the session: `active`, `assembling`, `finished` or `failed`. `job_status` is its job: `capturing`, `processing`, `success`, `failure`, or `expired` once the job has been cleaned up. `error`, `batch_warnings` and `download_url` appear when they apply.
+
 **Error Responses**: 404 (not found)
+
+---
+
+#### GET /api/v1/capture/health
+
+Reachability check for browser extensions, inside the capture CORS policy.
+
+**Success Response (200 OK)**: `{"status": "ok", "max_pages": 500}`
 
 ---
 

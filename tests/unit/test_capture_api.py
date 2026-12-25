@@ -132,8 +132,9 @@ class TestCaptureAddPage:
             f'/api/v1/capture/sessions/{session_id}/pages',
             json={'text': '# Test', 'page_hint': 5},
         )
-        app_module.redis_client.rpush.assert_called()
-        stored = json.loads(app_module.redis_client.rpush.call_args[0][1])
+        rpush = app_module.redis_client.pipeline.return_value.rpush
+        rpush.assert_called()
+        stored = json.loads(rpush.call_args[0][1])
         assert stored['page_hint'] == 5
         assert stored['text'] == '# Test'
 
@@ -152,7 +153,7 @@ class TestCaptureAddPage:
         data = response.get_json()
         assert data['status'] == 'duplicate'
         # rpush should NOT have been called (no duplicate stored)
-        app_module.redis_client.rpush.assert_not_called()
+        app_module.redis_client.pipeline.return_value.rpush.assert_not_called()
 
     def test_new_page_sequence_added_to_seen_set(self, client):
         import web.app as app_module
@@ -166,7 +167,7 @@ class TestCaptureAddPage:
             json={'text': '# Test', 'page_sequence': 7},
         )
         seen_key = f"capture:session:{session_id}:seen_pages"
-        app_module.redis_client.sadd.assert_called_with(seen_key, '7')
+        app_module.redis_client.pipeline.return_value.sadd.assert_called_with(seen_key, '7')
 
 
 # ─── POST /api/v1/capture/sessions/<id>/finish ────────────────────────────────

@@ -1326,7 +1326,7 @@ class TestAssembleCaptureSession:
         with tempfile.TemporaryDirectory() as tmpdir:
             tasks.OUTPUT_FOLDER = tmpdir
             old_storage = tasks.storage
-            tasks.storage = LocalStorageBackend(upload_folder=tmpdir, output_folder=tmpdir)
+            tasks.storage = LocalStorageBackend(upload_folder=os.path.join(tmpdir, 'up'), output_folder=tmpdir)
             job_dir = os.path.join(tmpdir, job_id)
             os.makedirs(os.path.join(job_dir, 'batches', 'batch_0', 'images'))
             os.makedirs(os.path.join(job_dir, 'batches', 'batch_1', 'images'))
@@ -1369,20 +1369,22 @@ class TestAssembleCaptureSession:
         job_id = str(uuid.uuid4())
 
         mock_redis.hgetall.return_value = self._make_session_meta(
-            force_ocr='true', batches_queued='1', batches_done='0', batches_failed='1'
+            force_ocr='true', batches_queued='2', batches_done='1', batches_failed='1'
         )
         mock_redis.lrange.return_value = [
             json.dumps({'page_hint': 0, 'text': '', 'images': []}).encode(),
         ]
-        mock_redis.hget.return_value = 'failed'  # batch 0 failed
+        mock_redis.hget.side_effect = lambda key, field: 'failed' if key.endswith(':0') else 'done'
 
         from storage import LocalStorageBackend
         with tempfile.TemporaryDirectory() as tmpdir:
             tasks.OUTPUT_FOLDER = tmpdir
             old_storage = tasks.storage
-            tasks.storage = LocalStorageBackend(upload_folder=tmpdir, output_folder=tmpdir)
+            tasks.storage = LocalStorageBackend(upload_folder=os.path.join(tmpdir, 'up'), output_folder=tmpdir)
             job_dir = os.path.join(tmpdir, job_id)
-            os.makedirs(os.path.join(job_dir, 'batches', 'batch_0'))
+            os.makedirs(os.path.join(job_dir, 'batches', 'batch_1'))
+            with open(os.path.join(job_dir, 'batches', 'batch_1', 'batch.md'), 'w') as f:
+                f.write('# Survivor')
 
             tasks.assemble_capture_session(session_id, job_id)
 
