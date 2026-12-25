@@ -140,6 +140,60 @@ describe('page delivery', () => {
   });
 });
 
+describe('finding the server when no address is saved', () => {
+  const docuflux = { ok: true, status: 200, json: async () => ({ status: 'ok', max_pages: 500 }) };
+  const refused = { ok: false, status: 403, json: async () => { throw new SyntaxError('not JSON'); } };
+
+  /** What answers on each port; a port that is missing refuses the connection. */
+  function ports(answers) {
+    const spy = vi.fn(async url => {
+      const answer = answers[new URL(url).port];
+      if (!answer) throw new TypeError('Failed to fetch');
+      return answer;
+    });
+    globalThis.fetch = spy;
+    return spy;
+  }
+
+  it.each([
+    ['AirPlay holds 5000', { 5000: refused, 5080: docuflux }, 'http://localhost:5080', true],
+    ['nothing is on 5000', { 5080: docuflux }, 'http://localhost:5080', true],
+    ['both are DocuFlux', { 5000: docuflux, 5080: docuflux }, 'http://localhost:5000', true],
+    ['something else is on 5080', { 5080: { ok: true, status: 200, json: async () => ({ hello: 1 }) } },
+      'http://localhost:5000', false],
+    ['neither answers', {}, 'http://localhost:5000', false],
+  ])('when %s', async (_, answers, serverUrl, ok) => {
+    ports(answers);
+    expect(await ext.send('CHECK_SERVER')).toMatchObject({ serverUrl, ok });
+    expect(await ext.send('GET_CONFIG')).toMatchObject({ serverUrl });
+  });
+
+  it('never replaces a saved address', async () => {
+    await ext.send('SET_CONFIG', { serverUrl: 'http://localhost:5000' });
+    const spy = ports({ 5000: refused, 5080: docuflux });
+    expect(await ext.send('CHECK_SERVER')).toMatchObject({ serverUrl: 'http://localhost:5000', ok: false });
+    expect(spy.mock.calls.every(([url]) => new URL(url).port === '5000')).toBe(true);
+  });
+
+  it('looks once, then again only when that server stops answering', async () => {
+    const answers = { 5000: refused, 5080: docuflux };
+    const spy = ports(answers);
+    for (let i = 0; i < 5; i++) await ext.send('CHECK_SERVER');
+    expect(spy).toHaveBeenCalledTimes(2 + 5);    // the server limits health checks per hour
+    answers[5000] = docuflux;
+    delete answers[5080];
+    expect(await ext.send('CHECK_SERVER')).toMatchObject({ ok: false });
+    expect(await ext.send('CHECK_SERVER')).toMatchObject({ serverUrl: 'http://localhost:5000', ok: true });
+  });
+
+  it('does not send the client ID to whatever is on those ports', async () => {
+    const spy = ports({ 5000: refused });
+    await ext.send('GET_CONFIG');
+    expect(spy).toHaveBeenCalledTimes(2);
+    for (const [, options] of spy.mock.calls) expect(options?.headers).toBeUndefined();
+  });
+});
+
 describe('finishing', () => {
   it('waits for every page to be delivered', async () => {
     await ext.start();

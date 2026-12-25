@@ -15,6 +15,8 @@
 const ext = globalThis.browser ?? chrome;
 
 const DEFAULT_SERVER_URL = 'http://localhost:5000';
+const MAC_SERVER_URL = 'http://localhost:5080';   // run-mac.sh, as macOS AirPlay takes 5000
+const FIND_SERVER_TIMEOUT_MS = 3000;
 const OUTBOX_DB_NAME = 'docuflux_outbox';
 const OUTBOX_DB_VERSION = 3;
 const OUTBOX_STORE = 'pending_pages';
@@ -80,9 +82,27 @@ function getClientId() {
   });
 }
 
+async function isDocuFlux(base) {
+  try {
+    const response = await fetch(`${base}/api/v1/capture/health`,
+      { signal: AbortSignal.timeout(FIND_SERVER_TIMEOUT_MS) });
+    return response.ok && (await response.json()).max_pages > 0;
+  } catch {
+    return false;
+  }
+}
+
+let _foundServerUrl = null;
+const forgetFoundServer = () => { _foundServerUrl = null; };
+
+/** The saved address, or, when none is saved, whichever usual address has DocuFlux on it. */
 async function getServerUrl() {
-  const { serverUrl } = await storageGet({ serverUrl: DEFAULT_SERVER_URL });
-  return (serverUrl || DEFAULT_SERVER_URL).replace(/\/+$/, '');
+  const { serverUrl } = await storageGet('serverUrl');
+  if (serverUrl) return serverUrl.replace(/\/+$/, '');
+  for (const url of [DEFAULT_SERVER_URL, MAC_SERVER_URL]) {
+    if (!_foundServerUrl && await isDocuFlux(url)) _foundServerUrl = url;
+  }
+  return _foundServerUrl || DEFAULT_SERVER_URL;
 }
 
 // ─── Outbox ──────────────────────────────────────────────────────────────────
@@ -457,7 +477,7 @@ if (typeof module !== 'undefined') {
   module.exports = {
     ext, DEFAULT_SERVER_URL, OUTBOX_DB_NAME, OUTBOX_DB_VERSION, OUTBOX_STORE, SEPARATE_UPLOAD_THRESHOLD_KB,
     DELIVERY_ALARM, storageGet, storageSet, exclusive, getSession, updateSession, generateId,
-    getClientId, getServerUrl, openOutboxDB, addToOutbox, pendingCount, ApiError, base64SizeKB,
+    getClientId, getServerUrl, forgetFoundServer, openOutboxDB, addToOutbox, pendingCount, ApiError, base64SizeKB,
     createSession, enqueuePage, removePage, finishSession, clearSession, deliver, refreshAssembly, apiRequest,
   };
 }
