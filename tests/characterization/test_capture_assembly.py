@@ -8,6 +8,7 @@ Assembly has three mutually exclusive paths selected by `force_ocr` and `batches
 real temp filesystem here, so the assertions are about files that actually exist.
 """
 import os
+import shutil
 
 import pytest
 
@@ -28,6 +29,43 @@ def output_dir(storage):
 def read_output(storage, name='Test_Book.md'):
     with open(os.path.join(output_dir(storage), name), encoding='utf-8') as f:
         return f.read()
+
+
+class TestPipesInTableCode:
+    """The extension escapes pipes the GitHub way, which Pandoc's reader prints in code."""
+
+    PAGE = '| A | B |\n| --- | --- |\n| `a\\|b` | x\\|y |'
+
+    @pytest.mark.parametrize('before, after', [
+        (r'| `a\|b` | `c\|d\|e` |', '| `a|b` | `c|d|e` |'),
+        (r'| ``a`\|b`` |', '| ``a`|b`` |'),
+        (r'> | `a\|b` |', '> | `a|b` |'),
+        (r'| `a\\|b` |', r'| `a\|b` |'),             # the code itself holds a backslash
+        (r'| x\|y | [q](http://x/a\|b) |', None),   # outside code Pandoc needs the escape
+        (r'| \` a\|b \` |', None),                  # literal backticks are not code
+        (r'Use `a\|b` here', None),                 # not a table
+        ('```\n| `a\\|b` |\n```', None),            # a code block showing a table
+        ('```x``` y\n| `a\\|b` |', '```x``` y\n| `a|b` |'),
+        ('```\nx\n``` \n| `a\\|b` |', '```\nx\n``` \n| `a|b` |'),
+        ('```\nx\n```\n| `a\\|b` |', '```\nx\n```\n| `a|b` |'),
+    ])
+    def test_only_code_in_table_rows_changes(self, before, after):
+        assert tasks.capture._unescape_table_code(before) == (after or before)
+
+    @pytest.mark.skipif(not shutil.which('pandoc'), reason='needs pandoc')
+    def test_converted_document_has_no_stray_backslash(self, storage, redis, job_meta):
+        redis.hgetall.return_value = make_session_meta(to_format='html')
+        redis.lrange.return_value = [make_page(0, self.PAGE)]
+        tasks.assemble_capture_session(SESSION, JOB)
+        html = read_output(storage, 'Test_Book.html')
+        assert '<code>a|b</code>' in html
+        assert '<td>x|y</td>' in html
+
+    def test_markdown_output_keeps_the_escape(self, storage, redis, job_meta):
+        redis.hgetall.return_value = make_session_meta(to_format='markdown')
+        redis.lrange.return_value = [make_page(0, self.PAGE)]
+        tasks.assemble_capture_session(SESSION, JOB)
+        assert self.PAGE in read_output(storage)
 
 
 class TestTextAssembly:
