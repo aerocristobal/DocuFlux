@@ -118,6 +118,33 @@ class TestSuccessfulJobs:
         assert should is False
 
 
+class TestFinishedCaptures:
+    """Captures are slow to redo, so they are kept longer than conversions."""
+
+    @pytest.mark.parametrize('accessed, age, deleted', [
+        ({}, 86_399, False),
+        ({}, 86_401, True),
+        ({'downloaded_at': 3599, 'last_viewed': 3599}, 5000, False),
+        ({'downloaded_at': 3601, 'last_viewed': 3601}, 5000, True),
+    ])
+    def test_kept_a_day_or_an_hour_after_download(self, accessed, age, deleted):
+        should, _reason, _prio = decide({
+            'status': 'SUCCESS', 'from': 'capture', 'completed_at': str(NOW - age),
+            **{k: str(NOW - v) for k, v in accessed.items()},
+        })
+        assert should is deleted
+
+    def test_reason_states_the_limit_that_applied(self):
+        _should, reason, _prio = decide({
+            'status': 'SUCCESS', 'from': 'capture', 'completed_at': str(NOW - 90_000)})
+        assert reason == 'Completed job (not downloaded) expired (24h)'
+
+    def test_emergency_still_deletes_them(self):
+        should, _reason, _prio = decide(
+            {'status': 'SUCCESS', 'from': 'capture', 'completed_at': str(NOW)}, emergency=True)
+        assert should is True
+
+
 class TestStaleJobs:
 
     def test_processing_job_without_completed_at_expires_after_two_hours(self):

@@ -724,7 +724,7 @@ if status["status"] == "success":
 ## Best Practices
 
 1. **Polling interval**: 2-5 seconds for `/api/v1/status/{job_id}`.
-2. **Download promptly**: Files are deleted 10 min after download, 1 hour if not downloaded, 5 min after failure.
+2. **Download promptly**: Files are deleted 10 min after download, 1 hour if not downloaded, 5 min after failure. Browser captures are kept longer: 1 hour after download, 24 hours if not downloaded.
 3. **Format validation**: Call `/api/v1/formats` to verify supported conversions before submitting.
 4. **Engine selection**: Use `marker` for PDF-to-Markdown (high quality); `pandoc` for everything else (fast).
 5. **Multi-file output**: Check `is_multifile` in status response — download will be a ZIP.

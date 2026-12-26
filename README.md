@@ -334,6 +334,8 @@ Key environment variables (full list in [docs/CONFIGURATION.md](docs/CONFIGURATI
 |--------|-----------|---------------|
 | Completed | Yes | 10 minutes post-download |
 | Completed | No | 1 hour post-completion |
+| Completed browser capture | Yes | 1 hour post-download |
+| Completed browser capture | No | 24 hours post-completion |
 | Failed | — | 5 minutes post-failure |
 
 Cleanup runs every 5 minutes via Celery Beat (`tasks.cleanup_old_files`).

@@ -467,12 +467,19 @@ def retry_job(job_id):
     return jsonify({'status': 'retried', 'new_job_id': new_job_id})
 
 
+def _file_missing(job_id):
+    """Say whether a missing file was deleted by cleanup or never existed."""
+    if _app_mod.redis_client.exists(f"expired:{job_id}") == 1:
+        return "This file has expired and was deleted. Please convert or capture it again.", 410
+    return "Not found", 404
+
+
 @conversion_bp.route('/download/<job_id>')
 @require_valid_uuid('job_id')
 def download_file(job_id):
     """Serve the converted output file for download, decrypting if necessary."""
     if not _app_mod.storage.job_dir_exists(job_id, folder='output'):
-        return "Not found", 404
+        return _file_missing(job_id)
     all_files = _app_mod.storage.list_files(job_id, folder='output')
     if not all_files: return "Not found", 404
 
@@ -527,7 +534,7 @@ def download_file(job_id):
 def download_zip(job_id):
     """Bundle all output files into an in-memory ZIP and serve for download."""
     if not _app_mod.storage.job_dir_exists(job_id, folder='output'):
-        return "Not found", 404
+        return _file_missing(job_id)
 
     job_meta = _app_mod.redis_client.hgetall(f"job:{job_id}")
     is_encrypted = job_meta.get('encrypted') == 'true'

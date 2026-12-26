@@ -269,13 +269,14 @@ class TestFinalisation:
             f'{sorted(written)} and the listing reads something else'
         )
 
-    def test_successful_job_metadata_expires_in_two_hours(self, storage, redis, job_meta):
+    def test_successful_job_metadata_outlives_its_files(self, storage, redis, job_meta):
         redis.hgetall.return_value = make_session_meta()
         redis.lrange.return_value = [make_page(0)]
 
         tasks.assemble_capture_session(SESSION, JOB)
 
-        redis.expire.assert_any_call(f'job:{JOB}', 7200)
+        # Longer than the files are kept, or cleanup would treat them as orphans after 1 h.
+        redis.expire.assert_any_call(f'job:{JOB}', 26 * 3600)
 
     def test_output_is_never_marked_encrypted(self, storage, redis, job_meta):
         """File encryption is dormant on this path; pinning it so a change is deliberate."""

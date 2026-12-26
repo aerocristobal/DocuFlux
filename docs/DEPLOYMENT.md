@@ -108,6 +108,8 @@ Set `OMLX_API_KEY` and place an MLX build of `surya-ocr-2` in a folder named `su
 - **Data Retention**: Files are automatically cleaned up.
     - Success (Not Downloaded): 1 hour
     - Success (Downloaded): 10 minutes
+    - Browser capture (Not Downloaded): 24 hours
+    - Browser capture (Downloaded): 1 hour
     - Failure: 5 minutes
 - **Isolation**: The web and worker images run as a non-root `appuser`, the MCP server as `pwuser` and the controller as UID 10001; services drop all capabilities and set `no-new-privileges`.
 
