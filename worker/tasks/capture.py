@@ -40,6 +40,32 @@ MARKER_CONFIG = {'force_ocr': True, 'IgnoreTextProcessor_common_element_min_bloc
 # Exactly what the image upload endpoint generates; anything else is not ours to open.
 _IMAGE_REF_RE = re.compile(r'^images/[0-9a-f]{16}\.[A-Za-z0-9]{1,8}$')
 
+_FENCE_RE = re.compile(r'^[\s>]*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}(?!.*`)|~{3,})')
+_TABLE_ROW_RE = re.compile(r'^[\s>]*\|')
+# An escaped character, which cannot open a code span, or else a code span.
+_CODE_SPAN_RE = re.compile(r'\\.|(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)')
+
+
+def _unescape_table_code(markdown):
+    """Turn `a\\|b` into `a|b` in table rows, for Pandoc.
+
+    GitHub's Markdown needs a pipe escaped even in code. Pandoc's does not, and prints the
+    backslash.
+    """
+    lines = markdown.split('\n')
+    fence = None
+    for i, line in enumerate(lines):
+        mark = _FENCE_RE.match(line)
+        if fence:
+            if mark and mark[1].startswith(fence) and line.rstrip().endswith(mark[1]):
+                fence = None
+        elif mark:
+            fence = mark[1]
+        elif _TABLE_ROW_RE.match(line):
+            lines[i] = _CODE_SPAN_RE.sub(
+                lambda m: m[0].replace('\\|', '|') if m[1] else m[0], line)
+    return '\n'.join(lines)
+
 
 @_pkg.celery.task(
     name='tasks.analyze_screenshot_layout',
@@ -510,6 +536,9 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
         merged_content = front_matter + "\n\n---\n\n".join(parts)
 
         _pkg.update_job_metadata(job_id, {'progress': '85'})
+
+        if to_format not in ('markdown', 'gfm'):
+            merged_content = _unescape_table_code(merged_content)
 
         output_path = os.path.join(output_dir, f"{safe_title}.md")
         with open(output_path, 'w', encoding='utf-8') as f:
