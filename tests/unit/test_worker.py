@@ -716,6 +716,9 @@ class TestCleanupOldFiles:
 
         # At least the expired job should be deleted
         assert mock_rmtree.call_count >= 1
+        # Its links can then say it expired, for the expired job alone
+        mock_redis.set.assert_called_once_with(
+            f'expired:{job_expired}', '1', ex=30 * 24 * 3600)
 
     @patch('tasks.redis_client')
     @patch('tasks.socketio')

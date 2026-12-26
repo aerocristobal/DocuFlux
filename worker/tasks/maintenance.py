@@ -40,6 +40,15 @@ def _get_directory_size(path):
 # How long a failed capture can be retried. Matches FAILED_JOB_TTL in tasks/capture.py.
 CAPTURE_FAILURE_RETENTION = 3600
 
+# How long a finished capture is kept: until downloaded, and after. Longer than for other
+# jobs, as a book takes hours to capture again. Its metadata must outlive this, or cleanup
+# takes the files for orphans; see tasks/capture.py.
+CAPTURE_RETENTION = 24 * 3600
+CAPTURE_DOWNLOADED_RETENTION = 3600
+
+# How long a deleted job's links explain that it expired. web/routes/conversion.py reads this.
+EXPIRED_NOTICE_TTL = 30 * 24 * 3600
+
 
 def _job_retention_decision(
     job_id, meta, now, upload_dir, output_dir,
@@ -70,12 +79,15 @@ def _job_retention_decision(
             if ref and now > ref + retention_failure:
                 should_delete, reason, priority = True, "Failed job expired (5m)", 10
         elif status == 'SUCCESS':
+            if meta.get('from') == 'capture':
+                retention_downloaded = max(retention_downloaded, CAPTURE_DOWNLOADED_RETENTION)
+                retention_no_download = max(retention_no_download, CAPTURE_RETENTION)
             reference_time = last_viewed or downloaded_at or completed_at
             if downloaded_at or last_viewed:
                 if now > reference_time + retention_downloaded:
-                    should_delete, reason, priority = True, "Downloaded/viewed job expired (10m since last access)", 5
+                    should_delete, reason, priority = True, f"Downloaded/viewed job expired ({retention_downloaded // 60}m since last access)", 5
             elif completed_at and now > completed_at + retention_no_download:
-                should_delete, reason, priority = True, "Completed job (not downloaded) expired (1h)", 3
+                should_delete, reason, priority = True, f"Completed job (not downloaded) expired ({retention_no_download // 3600}h)", 3
 
         if not completed_at and started_at and now > started_at + 7200:
             should_delete, reason, priority = True, "Stale processing job (2h)", 8
@@ -163,6 +175,7 @@ def cleanup_old_files():
         try:
             _pkg.storage.delete_job(job_id)
             total_freed += candidate['size_bytes']
+            _pkg.redis_client.set(f"expired:{job_id}", '1', ex=EXPIRED_NOTICE_TTL)
         except Exception as e:
             logging.error(f"Error deleting job {job_id}: {e}")
 

@@ -18,6 +18,7 @@ from werkzeug.utils import secure_filename
 
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
+from tasks.maintenance import CAPTURE_RETENTION
 
 # A page with less text than this and a screenshot could not be read from the DOM, so its
 # screenshot is OCR'd. Mirrors MIN_PAGE_TEXT in web/routes/capture.py.
@@ -553,7 +554,8 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
         if warnings:
             success_meta['batch_warnings'] = '. '.join(warnings)
         _pkg.update_job_metadata(job_id, success_meta)
-        _pkg.redis_client.expire(f"job:{job_id}", 7200)
+        # Outlives the files, so that cleanup can tell how old they are.
+        _pkg.redis_client.expire(f"job:{job_id}", CAPTURE_RETENTION + 7200)
         _pkg.redis_client.hset(session_key, 'status', 'finished')
 
         logging.info(f"Capture assembly complete: job={job_id}, pages={len(pages)}, images={image_count}")

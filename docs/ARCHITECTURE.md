@@ -211,7 +211,7 @@ sequenceDiagram
     C->>W: GET /api/v1/download/{id}
     W->>V: decrypt (zip if multi-file)
     W-->>C: stream attachment
-    Note over R,V: Beat cleanup: 10 min post-download / 1 h undownloaded / 5 min failed
+    Note over R,V: Beat cleanup: 10 min post-download / 1 h undownloaded / 5 min failed (captures: 1 h / 24 h / 1 h)
 ```
 
 ### 4.2 Browser capture assembly

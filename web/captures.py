@@ -15,6 +15,10 @@ import web.app as _app_mod
 # Redis key holding every capture job id, newest first, regardless of owner.
 GLOBAL_INDEX_KEY = 'capture:all_jobs'
 
+# Counted from when a capture starts. It may take a day, and is then kept for another
+# (CAPTURE_RETENTION in worker/tasks/maintenance.py); ids of deleted jobs are skipped.
+INDEX_TTL = 3 * 86400
+
 # X-Client-ID is caller-supplied and lands in a Redis key name, so it is constrained
 # before use: an unbounded header would let any caller mint arbitrarily long keys, and
 # glob/whitespace characters would interfere with key scans. The extension generates 32

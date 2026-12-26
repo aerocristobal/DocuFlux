@@ -407,6 +407,14 @@ class TestDownloadEndpoints:
         response = client.get(f'/download/{sample_job_id}')
         assert response.status_code == 404
 
+    @pytest.mark.parametrize('route', ['download', 'download_zip'])
+    def test_download_of_expired_job_says_so(self, client, mock_redis, sample_job_id, route):
+        """A file removed by cleanup is reported as expired, not as never having existed."""
+        mock_redis.exists.side_effect = lambda key: int(key == f'expired:{sample_job_id}')
+        response = client.get(f'/{route}/{sample_job_id}')
+        assert response.status_code == 410
+        assert b'expired' in response.data
+
     def test_download_zip_multi_file_output(self, client, mock_redis, sample_job_id):
         """GET /download_zip/{job_id} returns a ZIP for multi-file outputs."""
         web_app.storage.save_file(sample_job_id, 'output.md',
