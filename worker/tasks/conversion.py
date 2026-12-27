@@ -14,6 +14,7 @@ from werkzeug.utils import secure_filename
 
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
+from batch_join import join_parts, relevel_headings
 from pandoc_options import build_pandoc_cmd
 from quality import score_markdown
 from table_postprocess import normalize_tables
@@ -89,36 +90,173 @@ def get_model_dict():
     return _pkg.model_dict
 
 
-class PageLimitExceeded(Exception):
-    """Raised when a PDF exceeds the allowed page limit."""
-    pass
-
-
-def _check_pdf_page_limit(job_id, input_path, max_pages):
-    """Check that a PDF does not exceed the page limit for Marker AI."""
+def _record_pdf_page_count(job_id, input_path):
+    """Store the PDF's page count in the job metadata, if it can be read."""
     try:
         import pypdfium2 as pdfium
         pdf_doc = pdfium.PdfDocument(input_path)
         page_count = len(pdf_doc)
         pdf_doc.close()
-        if page_count > max_pages:
-            error_msg = (
-                f"PDF has {page_count} pages, which exceeds the {max_pages}-page "
-                f"limit for AI conversion. Split the document into smaller parts."
-            )
-            _pkg.update_job_metadata(job_id, {
-                'status': 'FAILURE', 'completed_at': str(time.time()),
-                'error': error_msg, 'progress': '0', 'stage': 'Failed'
-            })
-            _pkg.redis_client.expire(f"job:{job_id}", 600)
-            _pkg.fire_webhook(job_id, 'FAILURE', {'error': error_msg})
-            raise PageLimitExceeded(error_msg)
         _pkg.update_job_metadata(job_id, {'page_count': str(page_count)})
-        logging.info(f"PDF page count: {page_count} (limit: {max_pages})")
-    except PageLimitExceeded:
-        raise
+        logging.info(f"PDF page count: {page_count}")
+        return page_count
     except Exception as e:
         logging.warning(f"Could not check PDF page count: {e}")
+
+
+# Longer PDFs are converted this many pages per task run, so that the Marker time
+# limit applies to each batch and not to the whole document.
+MARKER_BATCH_PAGES = 25
+BATCH_RETRY_DELAY = 30  # seconds
+
+
+def _convert_pages(job_id, input_path, output_path, images_dir, options,
+                   page_count, start_page, refine=None):
+    """Convert the whole PDF, or for a long one the batch starting at start_page.
+
+    Returns (markdown, file_count) once output_path is written, or None while
+    pages remain.
+    """
+    batched = bool(page_count) and page_count > MARKER_BATCH_PAGES
+    include_images = options.get('include_images', True)
+    md_path, md_images_dir = output_path, images_dir
+    if batched:
+        end = min(start_page + MARKER_BATCH_PAGES, page_count)
+        options = {**options, 'page_range': list(range(start_page, end))}
+        part = f'batches/{start_page:06d}'
+        part_dir = os.path.join(os.path.dirname(output_path), part)
+        md_path = os.path.join(part_dir, 'part.md')
+        md_images_dir = os.path.join(part_dir, 'images')
+        os.makedirs(md_images_dir, exist_ok=True)
+        _pkg.update_job_metadata(job_id, {
+            'progress': str(15 + 75 * start_page // page_count),
+            'stage': f'Converting PDF with AI (pages {start_page + 1}-{end} of {page_count})',
+        })
+
+    with _surya.inference_session(job_id, job_id):
+        converter, rendered = _pkg._run_marker(input_path, options)
+    text, images, _, file_count = _pkg._save_marker_output(
+        rendered, md_path, md_images_dir, include_images=include_images, job_id=job_id,
+    )
+    _pkg._cleanup_marker_memory(converter, rendered)
+
+    if refine:
+        # Story 1.4: the SLM pass can re-mangle table structure, so repair again.
+        text = _pkg._postprocess_tables(refine(text, report_progress=not batched), job_id)
+        with open(md_path, 'w', encoding='utf-8') as f:
+            f.write(text)
+
+    if not batched:
+        return text, file_count
+
+    # Through the storage API: a local stage is wiped between task runs.
+    if include_images:
+        for name in images:
+            with open(os.path.join(md_images_dir, name), 'rb') as f:
+                _pkg.storage.save_file(job_id, f'images/{name}', f.read())
+    _pkg.storage.save_file(job_id, f'{part}/part.md', text.encode('utf-8'))
+    # Written last: it marks the batch as complete for a resume.
+    with open(os.path.join(part_dir, 'metadata.json'), 'rb') as f:
+        _pkg.storage.save_file(job_id, f'{part}/metadata.json', f.read())
+
+    if end < page_count:
+        return None
+    return _join_batches(job_id, output_path, images_dir, page_count)
+
+
+def _join_batches(job_id, output_path, images_dir, page_count):
+    """Write the final Markdown and metadata from the stored batches,
+    repairing what was split at the batch boundaries."""
+    texts, metas, first_pages = [], [], []
+    for start in range(0, page_count, MARKER_BATCH_PAGES):
+        part = f'batches/{start:06d}'
+        texts.append(_pkg.storage.read_file(job_id, f'{part}/part.md').decode('utf-8'))
+        metas.append(json.loads(_pkg.storage.read_file(job_id, f'{part}/metadata.json')))
+        first_pages.append(start + 1)
+
+    relevelled = 0
+    try:
+        from marker.processors.sectionheader import SectionHeaderProcessor
+        texts, relevelled = relevel_headings(texts, metas, SectionHeaderProcessor().bucket_headings)
+    except Exception as e:
+        logging.warning(f"Could not rank headings across batches for job {job_id}: {e}")
+
+    text, findings = join_parts(list(zip(texts, first_pages)))
+    text = _pkg._postprocess_tables(text, job_id)
+
+    metadata = {}
+    for meta in metas:
+        for key, value in meta.items():
+            if isinstance(value, list):
+                metadata.setdefault(key, []).extend(value)
+            else:
+                metadata.setdefault(key, value)
+    metadata['batch_boundaries'] = {'findings': findings, 'headings_relevelled': relevelled}
+    logging.info(f"Batch boundaries for job {job_id}: {metadata['batch_boundaries']}")
+    unrepaired = [f"Page {f['page']}: {f['note']}" for f in findings if 'not merged' in f['note']]
+    if unrepaired:
+        _pkg.update_job_metadata(job_id, {'batch_warnings': '. '.join(unrepaired)})
+
+    with open(output_path, 'w', encoding='utf-8') as f:
+        f.write(text)
+    with open(os.path.join(os.path.dirname(output_path), 'metadata.json'), 'w', encoding='utf-8') as f:
+        json.dump(metadata, f, indent=2)
+
+    images = [n for n in _pkg.storage.list_files(job_id) if n.startswith('images/')]
+    for name in images:
+        data = _pkg.storage.read_file(job_id, name)
+        with open(os.path.join(images_dir, os.path.basename(name)), 'wb') as f:
+            f.write(data)
+    _pkg.storage.delete_subpath(job_id, 'batches')
+    return text, 1 + len(images)
+
+
+def _queue_batch(task, job_id, task_args, start_page, start_time, attempt=0):
+    """Queue a batch under the same task id, so that cancel still reaches it."""
+    status = _pkg.redis_client.hget(f"job:{job_id}", 'status')
+    if status in ('FAILURE', 'REVOKED'):
+        return {"status": "skipped", "reason": status}
+    # Tells cleanup that a job running for hours is not stale.
+    _pkg.update_job_metadata(job_id, {'last_batch_at': str(time.time())})
+    task.apply_async(args=task_args,
+                     kwargs={'start_page': start_page, 'start_time': start_time, 'attempt': attempt},
+                     task_id=job_id, queue='gpu', countdown=BATCH_RETRY_DELAY if attempt else 0)
+    return {"status": "retrying" if attempt else "continuing", "next_page": start_page}
+
+
+def _convert_step(task, job_id, task_args, input_path, output_path, images_dir, options,
+                  page_count, start_page, start_time, attempt, refine=None):
+    """Run one step of a conversion.
+
+    Returns ((markdown, file_count), None) once the document is written, or
+    (None, response) after queueing what comes next. A failed batch is tried once
+    more before the job fails; running out of time is not, as it would again.
+    """
+    try:
+        result = _convert_pages(job_id, input_path, output_path, images_dir,
+                                options, page_count, start_page, refine)
+    except Exception as e:
+        timed_out = isinstance(e, SoftTimeLimitExceeded) or isinstance(e.__cause__, SoftTimeLimitExceeded)
+        if attempt or timed_out or not page_count or page_count <= MARKER_BATCH_PAGES:
+            raise
+        logging.warning(f"Batch at page {start_page + 1} of job {job_id} failed, retrying: {e}")
+        _pkg.update_job_metadata(job_id, {'stage': f'Retrying after an error (page {start_page + 1})'})
+        return None, _queue_batch(task, job_id, task_args, start_page, start_time, attempt=1)
+    if result is None:
+        return None, _queue_batch(task, job_id, task_args, start_page + MARKER_BATCH_PAGES, start_time)
+    return result, None
+
+
+def _resume_page(job_id, page_count):
+    """First page that still needs converting, given the batches already saved."""
+    start = 0
+    # The last batch is redone if all are saved, so that the join runs again.
+    while (page_count and start + MARKER_BATCH_PAGES < page_count
+           and _pkg.storage.file_exists(job_id, f'batches/{start:06d}/metadata.json')):
+        start += MARKER_BATCH_PAGES
+    if start:
+        logging.info(f"Resuming job {job_id} at page {start + 1}")
+    return start
 
 
 def _run_marker(input_path, options):
@@ -238,7 +376,7 @@ def shutdown_marker_models():
         _pkg.model_dict = None
 
 
-def _slm_refine_markdown(text, job_id):
+def _slm_refine_markdown(text, job_id, report_progress=True):
     """Run the SLM over Marker output in ~600-word chunks to fix OCR artifacts."""
     from warmup import get_slm_model
     slm = get_slm_model()
@@ -268,7 +406,8 @@ def _slm_refine_markdown(text, job_id):
         except Exception as e:
             logging.warning(f"[{job_id}] SLM chunk {i} failed: {e}; using original")
             refined_chunks.append(chunk_text)
-        _pkg.update_job_metadata(job_id, {'progress': str(50 + int(40 * (i + 1) / len(chunks))), 'stage': 'Refining text with language model'})
+        if report_progress:
+            _pkg.update_job_metadata(job_id, {'progress': str(50 + int(40 * (i + 1) / len(chunks))), 'stage': 'Refining text with language model'})
 
     return "\n\n".join(refined_chunks)
 
@@ -506,12 +645,13 @@ def convert_document(job_id, input_filename, output_filename, from_format, to_fo
     reject_on_worker_lost=True,
     max_retries=3
 )
-def convert_with_marker(self, job_id, input_filename, output_filename, from_format, to_format, options=None):
+def convert_with_marker(self, job_id, input_filename, output_filename, from_format, to_format, options=None,
+                        start_page=0, start_time=None, attempt=0):
     """Convert a PDF to Markdown using Marker AI (GPU-accelerated deep learning)."""
     from metrics import worker_tasks_active, conversion_total, conversion_failures_total, conversion_duration_seconds
 
     worker_tasks_active.inc()
-    start_time = time.time()
+    start_time = start_time or time.time()
 
     if not _pkg.is_valid_uuid(job_id):
         logging.error(f"Invalid job_id received: {job_id}")
@@ -519,7 +659,7 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
         return {"status": "error", "message": "Invalid job ID"}
 
     current_status = _pkg.redis_client.hget(f"job:{job_id}", 'status')
-    if current_status in ('FAILURE', 'REVOKED'):
+    if current_status in ('SUCCESS', 'FAILURE', 'REVOKED'):
         logging.warning(f"Skipping re-queued task for already-{current_status} job {job_id}")
         worker_tasks_active.dec()
         return {"status": "skipped", "reason": current_status}
@@ -531,35 +671,32 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
     output_path = _pkg.storage.get_local_path(safe_job_id, safe_output, folder='output')
 
     logging.info(f"Starting Marker conversion for job {job_id} (Attempt {self.request.retries + 1}) with options: {options}")
-    _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
+    if not start_page:
+        _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
 
     try:
         if not _pkg.storage.file_exists(safe_job_id, safe_input, folder='upload'):
             _pkg.update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()), 'error': 'Input file missing'})
             raise FileNotFoundError(f"Input file not found: {input_path}")
 
-        try:
-            _pkg._check_pdf_page_limit(job_id, input_path, _pkg.app_settings.max_marker_pages)
-        except PageLimitExceeded:
-            worker_tasks_active.dec()
-            raise
+        page_count = _pkg._record_pdf_page_count(job_id, input_path)
+        start_page = start_page or _resume_page(job_id, page_count)
 
         _pkg.storage.makedirs(safe_job_id, folder='output')
         images_dir = _pkg.storage.get_local_path(safe_job_id, 'images', folder='output')
         _pkg.storage.makedirs(safe_job_id, 'images', folder='output')
 
-        converter = rendered = text = images = None
         try:
-            _pkg.update_job_metadata(job_id, {'progress': '15', 'stage': 'Converting PDF with AI'})
-            with _surya.inference_session(job_id, job_id):
-                converter, rendered = _pkg._run_marker(input_path, options or {})
-
-            _pkg.update_job_metadata(job_id, {'progress': '80', 'stage': 'Saving extracted content'})
-            text, images, _, file_count = _pkg._save_marker_output(
-                rendered, output_path, images_dir,
-                include_images=(options or {}).get('include_images', True),
-                job_id=job_id,
-            )
+            if not start_page:
+                _pkg.update_job_metadata(job_id, {'progress': '15', 'stage': 'Converting PDF with AI'})
+            result, response = _convert_step(
+                self, job_id, [job_id, input_filename, output_filename, from_format, to_format, options],
+                input_path, output_path, images_dir, options or {},
+                page_count, start_page, start_time, attempt)
+            if result is None:
+                worker_tasks_active.dec()
+                return response
+            text, file_count = result
 
             _pkg.update_job_metadata(job_id, {'progress': '90', 'file_count': str(file_count), 'stage': 'Finalizing output'})
             logging.info(f"Marker conversion successful: {output_path}")
@@ -586,13 +723,13 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
 
-            _pkg._cleanup_marker_memory(converter, rendered, text, images)
             return {"status": "success", "output_file": os.path.basename(output_path)}
 
         except Exception as e:
             logging.error(f"Marker error for job {job_id}: {e}")
             _pkg.update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()), 'error': str(e)[:500], 'progress': '0', 'stage': 'Failed'})
             _pkg.redis_client.expire(f"job:{job_id}", 600)
+            _pkg.keep_for_resume(job_id)
             _pkg.fire_webhook(job_id, 'FAILURE', {'error': str(e)[:500]})
 
             duration = time.time() - start_time
@@ -601,7 +738,6 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
 
-            _pkg._cleanup_marker_memory(converter, rendered, text, images)
             raise
     finally:
         _pkg.storage.cleanup_local_stage(safe_job_id)
@@ -617,12 +753,12 @@ def convert_with_marker(self, job_id, input_filename, output_filename, from_form
     max_retries=1,
 )
 def convert_with_marker_slm(self, job_id, input_filename, output_filename,
-                             from_format, to_format, options=None):
+                             from_format, to_format, options=None, start_page=0, start_time=None, attempt=0):
     """Convert a PDF via Marker AI then run an SLM pass to fix OCR artifacts."""
     from metrics import worker_tasks_active, conversion_total, conversion_failures_total, conversion_duration_seconds
 
     worker_tasks_active.inc()
-    start_time = time.time()
+    start_time = start_time or time.time()
 
     if not _pkg.is_valid_uuid(job_id):
         logging.error(f"Invalid job_id received: {job_id}")
@@ -630,7 +766,7 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
         return {"status": "error", "message": "Invalid job ID"}
 
     current_status = _pkg.redis_client.hget(f"job:{job_id}", 'status')
-    if current_status in ('FAILURE', 'REVOKED'):
+    if current_status in ('SUCCESS', 'FAILURE', 'REVOKED'):
         logging.warning(f"Skipping re-queued task for already-{current_status} job {job_id}")
         worker_tasks_active.dec()
         return {"status": "skipped", "reason": current_status}
@@ -642,47 +778,37 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
     output_path = _pkg.storage.get_local_path(safe_job_id, safe_output, folder='output')
 
     logging.info(f"Starting Marker+SLM conversion for job {job_id} with options: {options}")
-    _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
+    if not start_page:
+        _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
 
     try:
         if not _pkg.storage.file_exists(safe_job_id, safe_input, folder='upload'):
             _pkg.update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()), 'error': 'Input file missing'})
             raise FileNotFoundError(f"Input file not found: {input_path}")
 
-        try:
-            _pkg._check_pdf_page_limit(job_id, input_path, _pkg.app_settings.max_marker_pages)
-        except PageLimitExceeded:
-            worker_tasks_active.dec()
-            raise
+        page_count = _pkg._record_pdf_page_count(job_id, input_path)
+        start_page = start_page or _resume_page(job_id, page_count)
 
         _pkg.storage.makedirs(safe_job_id, folder='output')
         images_dir = _pkg.storage.get_local_path(safe_job_id, 'images', folder='output')
         _pkg.storage.makedirs(safe_job_id, 'images', folder='output')
 
-        converter = rendered = text = images = None
         try:
-            _pkg.update_job_metadata(job_id, {'progress': '15', 'stage': 'Converting PDF with AI'})
-            with _surya.inference_session(job_id, job_id):
-                converter, rendered = _pkg._run_marker(input_path, options or {})
+            if not start_page:
+                _pkg.update_job_metadata(job_id, {'progress': '15', 'stage': 'Converting PDF with AI'})
 
-            _pkg.update_job_metadata(job_id, {'progress': '50', 'stage': 'Saving AI conversion output'})
-            text, images, _, file_count = _pkg._save_marker_output(
-                rendered, output_path, images_dir,
-                include_images=(options or {}).get('include_images', True),
-                job_id=job_id,
-            )
+            def refine(text, report_progress):
+                logging.info(f"[{job_id}] Starting SLM refinement pass")
+                return _pkg._slm_refine_markdown(text, job_id, report_progress)
 
-            _pkg._cleanup_marker_memory(converter, rendered)
-            converter = rendered = None
-
-            logging.info(f"[{job_id}] Starting SLM refinement pass")
-            refined_text = _pkg._slm_refine_markdown(text, job_id)
-            # Story 1.4: the SLM pass can re-mangle table structure, so repair
-            # again on the refined text (the initial post-process inside
-            # _save_marker_output only covered the pre-SLM save).
-            refined_text = _pkg._postprocess_tables(refined_text, job_id)
-            with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(refined_text)
+            result, response = _convert_step(
+                self, job_id, [job_id, input_filename, output_filename, from_format, to_format, options],
+                input_path, output_path, images_dir, options or {},
+                page_count, start_page, start_time, attempt, refine)
+            if result is None:
+                worker_tasks_active.dec()
+                return response
+            refined_text, file_count = result
 
             _pkg.update_job_metadata(job_id, {'progress': '95', 'file_count': str(file_count), 'stage': 'Finalizing output'})
             logging.info(f"Marker+SLM conversion successful: {output_path}")
@@ -709,13 +835,13 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
 
-            _pkg._cleanup_marker_memory(text, images)
             return {"status": "success", "output_file": os.path.basename(output_path)}
 
         except Exception as e:
             logging.error(f"Marker+SLM error for job {job_id}: {e}")
             _pkg.update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()), 'error': str(e)[:500], 'progress': '0', 'stage': 'Failed'})
             _pkg.redis_client.expire(f"job:{job_id}", 600)
+            _pkg.keep_for_resume(job_id)
             _pkg.fire_webhook(job_id, 'FAILURE', {'error': str(e)[:500]})
 
             duration = time.time() - start_time
@@ -724,7 +850,6 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
 
-            _pkg._cleanup_marker_memory(converter, rendered, text, images)
             raise
     finally:
         _pkg.storage.cleanup_local_stage(safe_job_id)
@@ -739,12 +864,13 @@ def convert_with_marker_slm(self, job_id, input_filename, output_filename,
     reject_on_worker_lost=True,
     max_retries=3
 )
-def convert_with_hybrid(self, job_id, input_filename, output_filename, from_format, to_format, options=None):
+def convert_with_hybrid(self, job_id, input_filename, output_filename, from_format, to_format, options=None,
+                        start_page=0, start_time=None, attempt=0):
     """Convert a PDF using Pandoc first, falling back to Marker AI if quality is poor."""
     from metrics import worker_tasks_active, conversion_total, conversion_failures_total, conversion_duration_seconds
 
     worker_tasks_active.inc()
-    start_time = time.time()
+    start_time = start_time or time.time()
 
     if not _pkg.is_valid_uuid(job_id):
         logging.error(f"Invalid job_id received: {job_id}")
@@ -752,7 +878,7 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
         return {"status": "error", "message": "Invalid job ID"}
 
     current_status = _pkg.redis_client.hget(f"job:{job_id}", 'status')
-    if current_status in ('FAILURE', 'REVOKED'):
+    if current_status in ('SUCCESS', 'FAILURE', 'REVOKED'):
         logging.warning(f"Skipping re-queued task for already-{current_status} job {job_id}")
         worker_tasks_active.dec()
         return {"status": "skipped", "reason": current_status}
@@ -764,7 +890,8 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
     output_path = _pkg.storage.get_local_path(safe_job_id, safe_output, folder='output')
 
     logging.info(f"Starting hybrid conversion for job {job_id}")
-    _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
+    if not start_page:
+        _pkg.update_job_metadata(job_id, {'status': 'PROCESSING', 'started_at': str(time.time()), 'progress': '5', 'stage': 'Preparing conversion'})
 
     try:
         if not _pkg.storage.file_exists(safe_job_id, safe_input, folder='upload'):
@@ -785,19 +912,25 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
         except Exception as e:
             logging.warning(f"Could not get page count: {e}")
 
-        # Try Pandoc fast path
-        _pkg.update_job_metadata(job_id, {'progress': '15', 'hybrid_engine_used': 'pandoc', 'stage': 'Trying fast conversion'})
-        pandoc_ok = False
-        try:
-            cmd = ['pandoc', '-f', 'pdf', '-t', 'markdown', input_path, '-o', output_path]
-            subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
-            pandoc_ok = _pkg._assess_pandoc_quality(output_path, page_count)
-            if pandoc_ok:
-                logging.info(f"Hybrid job {job_id}: Pandoc output is high quality, done.")
-        except Exception as e:
-            logging.info(f"Hybrid job {job_id}: Pandoc attempt failed ({e}), trying Marker.")
+        if not start_page:
+            start_page = _resume_page(job_id, page_count)
+            if start_page:  # Pandoc was rejected on the run being resumed
+                _pkg.update_job_metadata(job_id, {'hybrid_engine_used': 'marker'})
 
-        _pkg.update_job_metadata(job_id, {'progress': '40', 'stage': 'Checking conversion quality'})
+        pandoc_ok = False
+        if not start_page:
+            # Try Pandoc fast path
+            _pkg.update_job_metadata(job_id, {'progress': '15', 'hybrid_engine_used': 'pandoc', 'stage': 'Trying fast conversion'})
+            try:
+                cmd = ['pandoc', '-f', 'pdf', '-t', 'markdown', input_path, '-o', output_path]
+                subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
+                pandoc_ok = _pkg._assess_pandoc_quality(output_path, page_count)
+                if pandoc_ok:
+                    logging.info(f"Hybrid job {job_id}: Pandoc output is high quality, done.")
+            except Exception as e:
+                logging.info(f"Hybrid job {job_id}: Pandoc attempt failed ({e}), trying Marker.")
+
+            _pkg.update_job_metadata(job_id, {'progress': '40', 'stage': 'Checking conversion quality'})
 
         if pandoc_ok:
             # Story 1.1/1.2: persist the same quality report that decided the
@@ -837,26 +970,20 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
             return {"status": "success", "output_file": os.path.basename(output_path), "engine": "pandoc"}
 
         # Fall back to Marker AI
-        try:
-            _pkg._check_pdf_page_limit(job_id, input_path, _pkg.app_settings.max_marker_pages)
-        except PageLimitExceeded:
-            worker_tasks_active.dec()
-            raise
-
         images_dir = _pkg.storage.get_local_path(safe_job_id, 'images', folder='output')
         _pkg.storage.makedirs(safe_job_id, 'images', folder='output')
 
-        _pkg.update_job_metadata(job_id, {'progress': '50', 'hybrid_engine_used': 'marker', 'stage': 'Converting PDF with AI'})
-        converter = rendered = text = images = None
         try:
-            with _surya.inference_session(job_id, job_id):
-                converter, rendered = _pkg._run_marker(input_path, options or {})
-            _pkg.update_job_metadata(job_id, {'progress': '85', 'stage': 'Saving extracted content'})
-            text, images, _, file_count = _pkg._save_marker_output(
-                rendered, output_path, images_dir,
-                include_images=(options or {}).get('include_images', True),
-                job_id=job_id,
-            )
+            if not start_page:
+                _pkg.update_job_metadata(job_id, {'progress': '50', 'hybrid_engine_used': 'marker', 'stage': 'Converting PDF with AI'})
+            result, response = _convert_step(
+                self, job_id, [job_id, input_filename, output_filename, from_format, to_format, options],
+                input_path, output_path, images_dir, options or {},
+                page_count, start_page, start_time, attempt)
+            if result is None:
+                worker_tasks_active.dec()
+                return response
+            text, file_count = result
 
             quality_meta = {}
             report = None
@@ -880,13 +1007,13 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
             conversion_total.labels(format_from=from_format, format_to=to_format, status='success').inc()
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
-            _pkg._cleanup_marker_memory(converter, rendered, text, images)
             return {"status": "success", "output_file": os.path.basename(output_path), "engine": "marker"}
 
         except Exception as e:
             logging.error(f"Hybrid Marker fallback error for job {job_id}: {e}")
             _pkg.update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()), 'error': str(e)[:500], 'progress': '0', 'stage': 'Failed'})
             _pkg.redis_client.expire(f"job:{job_id}", 600)
+            _pkg.keep_for_resume(job_id)
             _pkg.fire_webhook(job_id, 'FAILURE', {'error': str(e)[:500]})
 
             duration = time.time() - start_time
@@ -894,7 +1021,6 @@ def convert_with_hybrid(self, job_id, input_filename, output_filename, from_form
             conversion_failures_total.labels(format_from=from_format, format_to=to_format, error_type='hybrid_error').inc()
             conversion_duration_seconds.labels(format_from=from_format, format_to=to_format).observe(duration)
             worker_tasks_active.dec()
-            _pkg._cleanup_marker_memory(converter, rendered, text, images)
             raise
     finally:
         _pkg.storage.cleanup_local_stage(safe_job_id)

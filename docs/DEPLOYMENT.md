@@ -83,7 +83,9 @@ The first run builds the images and downloads about 1.5 GB of weights. The app o
 
 ### Speed and limits
 
-Measured on an M1 Max with llama.cpp: about 8 seconds per page for digital PDFs and 12 to 28 for dense scans. Marker jobs are stopped after `MARKER_TIME_LIMIT_SECONDS` (45 minutes here), so `MAX_MARKER_PAGES` defaults to 90, which fits even dense scans. Raise the page limit if your documents are light. Jobs run one at a time, so a longer limit also means a stuck job blocks the queue for longer. `MARKER_MODE=fast` is quicker for digital PDFs, but uses the OCR model only where a page has no usable text.
+Measured on an M1 Max with llama.cpp: about 8 seconds per page for digital PDFs and 12 to 28 for dense scans. There is no page limit: PDFs over 25 pages are converted 25 pages at a time, as separate runs of the same job, so `MARKER_TIME_LIMIT_SECONDS` (45 minutes here) applies to each batch rather than the whole document. Other queued jobs can run between batches. When the batches are joined, tables, paragraphs and code blocks split at a boundary are merged, and headings from a PDF's text layer are ranked again across the whole document. What was found is listed under `batch_boundaries` in `metadata.json`; tables whose column counts differ are left as they are and reported in the job's `batch_warnings`.
+
+A failed batch is retried once. If it fails again, the finished batches are kept for 24 hours, and **Retry** in the web UI continues from the first unfinished one. `MARKER_MODE=fast` is quicker for digital PDFs, but uses the OCR model only where a page has no usable text.
 
 If the engine does not start, check `~/.cache/docuflux/llama-server.log`.
 

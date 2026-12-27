@@ -117,7 +117,6 @@ Every field of the `Settings` class in `config.py`, by environment variable. Nam
 |---|---|---|
 | `MARKER_ENABLED` | `false` | Marker available on this worker (the GPU overlay sets `true`) |
 | `BUILD_GPU` | `false` | Build/runtime GPU flag (`auto` is treated as `false`; `scripts/build.sh auto` detects the GPU) |
-| `MAX_MARKER_PAGES` | `600` | Page limit for Marker jobs (`docker-compose.mac.yml` sets `90`) |
 | `MARKER_TIME_LIMIT_SECONDS` | `1200` | Time limit for Marker and hybrid jobs, 120 to 3000; Marker+SLM gets 300 more. `docker-compose.mac.yml` sets `2700`. **Only enforced with `--pool=prefork`**, which the Mac overlay uses. The other deployments use `--pool=solo`, where Celery ignores every task time limit |
 | `MARKER_MODE` | none | `balanced` runs the OCR model on every page, `fast` only where needed. Unset: Marker picks `balanced` with a local CUDA GPU, else `fast`. The Mac overlay sets `balanced` |
 | `HYBRID_QUALITY_THRESHOLD` | `60` | Minimum quality score (0-100) Pandoc output needs in `pdf_hybrid`, else fall back to Marker |

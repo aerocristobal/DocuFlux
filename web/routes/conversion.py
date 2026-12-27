@@ -403,6 +403,14 @@ def retry_job(job_id):
     file_data = _app_mod.storage.read_file(job_id, input_filename, folder='upload')
     _app_mod.storage.save_file(new_job_id, input_filename, file_data, folder='upload')
 
+    # Batches already converted are not converted again.
+    saved = _app_mod.storage.list_files(job_id, folder='output')
+    if any(name.startswith('batches/') for name in saved):
+        for name in saved:
+            if name.startswith(('batches/', 'images/')):
+                data = _app_mod.storage.read_file(job_id, name, folder='output')
+                _app_mod.storage.save_file(new_job_id, name, data, folder='output')
+
     to_info = next((f for f in FORMATS if f['key'] == job_data.get('to')), None)
     output_filename = f"{os.path.splitext(input_filename)[0]}.{to_info['extension'].lstrip('.')}"
 
@@ -856,6 +864,9 @@ def api_v1_status(job_id):
 
     if 'started_at' in metadata:
         response['started_at'] = datetime.fromtimestamp(float(metadata['started_at'])).isoformat() + 'Z'
+
+    if metadata.get('batch_warnings'):
+        response['batch_warnings'] = metadata['batch_warnings']
 
     if metadata.get('status') == 'SUCCESS':
         if 'completed_at' in metadata:

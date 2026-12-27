@@ -46,6 +46,9 @@ CAPTURE_FAILURE_RETENTION = 3600
 CAPTURE_RETENTION = 24 * 3600
 CAPTURE_DOWNLOADED_RETENTION = 3600
 
+# How long a failed batched conversion is kept, so that Retry can resume it.
+RESUME_RETENTION = 24 * 3600
+
 # How long a deleted job's links explain that it expired. web/routes/conversion.py reads this.
 EXPIRED_NOTICE_TTL = 30 * 24 * 3600
 
@@ -76,6 +79,8 @@ def _job_retention_decision(
                 # Finishing the session again retries from these files, and re-capturing
                 # a book is far more work than re-uploading a document.
                 retention_failure = max(retention_failure, CAPTURE_FAILURE_RETENTION)
+            if meta.get('resumable') == 'true':
+                retention_failure = max(retention_failure, RESUME_RETENTION)
             if ref and now > ref + retention_failure:
                 should_delete, reason, priority = True, "Failed job expired (5m)", 10
         elif status == 'SUCCESS':
@@ -89,7 +94,9 @@ def _job_retention_decision(
             elif completed_at and now > completed_at + retention_no_download:
                 should_delete, reason, priority = True, f"Completed job (not downloaded) expired ({retention_no_download // 3600}h)", 3
 
-        if not completed_at and started_at and now > started_at + 7200:
+        # A long PDF is converted in batches, each of which reports when it finished.
+        active_at = float(meta.get('last_batch_at') or 0) or started_at
+        if not completed_at and active_at and now > active_at + 7200:
             should_delete, reason, priority = True, "Stale processing job (2h)", 8
         elif status == 'PENDING' and created_at and now > created_at + 7200:
             should_delete, reason, priority = True, "Stale PENDING job (2h)", 8

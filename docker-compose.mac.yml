@@ -33,9 +33,6 @@ services:
       # OCR model.
       - MARKER_MODE=${MARKER_MODE:-balanced}
       - MARKER_TIME_LIMIT_SECONDS=${MARKER_TIME_LIMIT_SECONDS:-2700}
-      # Dense scans take up to about 28 s per page on an M1 Max, so reject what
-      # could not finish within the time limit.
-      - MAX_MARKER_PAGES=${MAX_MARKER_PAGES:-90}
     # prefork, because the solo pool ignores time limits. Prefetch 1, because a
     # job reserved behind a long one would reach Redis's one-hour redelivery
     # and run twice.

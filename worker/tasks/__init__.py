@@ -128,6 +128,7 @@ def _fail_job_killed_by_time_limit(sender=None, exception=None, args=None, **_kw
         update_job_metadata(job_id, {'status': 'FAILURE', 'completed_at': str(time.time()),
                                      'error': error, 'progress': '0', 'stage': 'Failed'})
         redis_client.expire(f"job:{job_id}", 600)
+        keep_for_resume(job_id)
         fire_webhook(job_id, 'FAILURE', {'error': error})
     except Exception as e:
         logging.error("Failed to record the time limit for job %s: %s", job_id, e)
@@ -168,6 +169,18 @@ def get_job_metadata(job_id):
     return _shared_get(redis_client, job_id)
 
 
+def keep_for_resume(job_id):
+    """Keep a failed job that saved some batches, so that Retry can resume it."""
+    from tasks.maintenance import RESUME_RETENTION
+    try:
+        if any(n.startswith('batches/') for n in storage.list_files(job_id)):
+            update_job_metadata(job_id, {'resumable': 'true'})
+            # Outlives the files, so that cleanup can tell how old they are.
+            redis_client.expire(f"job:{job_id}", RESUME_RETENTION + 7200)
+    except Exception as e:
+        logging.warning("Could not keep job %s for resuming: %s", job_id, e)
+
+
 def fire_webhook(job_id, status, extra=None):
     """Fire webhook POST if a URL is registered for this job."""
     _shared_fire_webhook(redis_client, job_id, status, extra)
@@ -201,10 +214,10 @@ from tasks.metadata import extract_slm_metadata, test_amazon_session, _sample_fo
 
 # Re-export helpers so @patch('tasks.xxx') in tests still works
 from tasks.conversion import (
-    get_model_dict, model_dict, _check_pdf_page_limit, _run_marker,
+    get_model_dict, model_dict, _record_pdf_page_count, _run_marker,
     _save_marker_output, _save_extracted_image, _cleanup_marker_memory,
     _slm_refine_markdown,
-    _assess_pandoc_quality, _postprocess_tables, PageLimitExceeded,
+    _assess_pandoc_quality, _postprocess_tables,
 )
 from tasks.maintenance import (
     _get_disk_usage_percent, _get_directory_size, _job_retention_decision,

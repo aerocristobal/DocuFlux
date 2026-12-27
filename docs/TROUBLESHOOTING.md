@@ -66,7 +66,6 @@
 - Increase the worker's Docker memory limit (16GB in the base compose file)
 - If `surya-vlm` itself exits with 137 or vLLM reports CUDA out-of-memory, lower `VLLM_GPU_MEMORY_UTILIZATION` (0.85 by default) or free VRAM used by other processes
 - Use the CPU overlay with `OCR_MODE=cpu_only` if GPU memory is insufficient
-- Reduce `MAX_MARKER_PAGES` to limit PDF processing scope
 
 ### 9. `surya-vlm` shows `Exited` in `docker ps`
 **Symptom**: `docker-compose ps` lists `surya-vlm` as exited (often with a clean stop code) while the rest of the stack is healthy.

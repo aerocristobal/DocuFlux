@@ -1762,11 +1762,11 @@ class TestConvertWithHybrid:
     @patch('tasks._save_marker_output')
     @patch('tasks.subprocess.run', side_effect=Exception("Pandoc failed"))
     @patch('tasks._assess_pandoc_quality', return_value=False)
-    @patch('tasks._check_pdf_page_limit', return_value=None)
+    @patch('tasks._record_pdf_page_count', return_value=None)
     @patch('os.makedirs')
     @patch('os.path.exists', return_value=True)
     def test_falls_back_to_marker_on_poor_pandoc_quality(
-        self, mock_exists, mock_makedirs, mock_page_limit, mock_quality,
+        self, mock_exists, mock_makedirs, mock_page_count, mock_quality,
         mock_run, mock_save, mock_run_marker, mock_slm, mock_socketio, mock_redis
     ):
         """When Pandoc quality is poor, task falls back to Marker AI."""
@@ -1846,10 +1846,10 @@ class TestConvertWithHybrid:
     @patch('tasks.extract_slm_metadata')
     @patch('tasks._run_marker')
     @patch('tasks._save_marker_output')
-    @patch('tasks._check_pdf_page_limit', return_value=None)
+    @patch('tasks._record_pdf_page_count', return_value=None)
     @patch('tasks.subprocess.run')
     def test_scanned_pdf_routes_to_marker(
-        self, mock_run, mock_page_limit, mock_save, mock_run_marker,
+        self, mock_run, mock_page_count, mock_save, mock_run_marker,
         mock_slm, mock_socketio, mock_redis
     ):
         """Scenario Outline: scanned PDF (near-empty text layer) -> marker."""
@@ -1887,10 +1887,10 @@ class TestConvertWithHybrid:
     @patch('tasks.extract_slm_metadata')
     @patch('tasks._run_marker')
     @patch('tasks._save_marker_output')
-    @patch('tasks._check_pdf_page_limit', return_value=None)
+    @patch('tasks._record_pdf_page_count', return_value=None)
     @patch('tasks.subprocess.run')
     def test_table_heavy_pdf_routes_to_marker(
-        self, mock_run, mock_page_limit, mock_save, mock_run_marker,
+        self, mock_run, mock_page_count, mock_save, mock_run_marker,
         mock_slm, mock_socketio, mock_redis
     ):
         """Scenario Outline: table-heavy PDF (sparse prose, malformed tables) -> marker."""
@@ -1934,10 +1934,10 @@ class TestConvertWithHybrid:
     @patch('tasks.extract_slm_metadata')
     @patch('tasks._run_marker')
     @patch('tasks._save_marker_output')
-    @patch('tasks._check_pdf_page_limit', return_value=None)
+    @patch('tasks._record_pdf_page_count', return_value=None)
     @patch('tasks.subprocess.run')
     def test_marker_fallback_persists_quality_metadata(
-        self, mock_run, mock_page_limit, mock_save, mock_run_marker,
+        self, mock_run, mock_page_count, mock_save, mock_run_marker,
         mock_slm, mock_socketio, mock_redis
     ):
         """Story 1.1/1.3: the Marker-fallback SUCCESS path also scores and
