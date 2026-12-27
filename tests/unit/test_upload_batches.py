@@ -170,3 +170,13 @@ def test_retry_route_copies_the_saved_batches(client, tmp_path):
         new = client.post(f'/api/retry/{old}').get_json()['new_job_id']
 
     assert storage.list_files(new) == ['batches/000000/metadata.json', 'images/_page_0_Picture_0.png']
+
+
+def test_marker_extracts_text_without_child_processes():
+    """Celery's prefork children are daemonic, and pdftext's process pool fails there."""
+    converter = MagicMock()
+    with patch.dict('sys.modules', {'marker.converters.pdf': converter}), \
+            patch.object(tasks, 'get_model_dict', return_value={}):
+        conversion._run_marker('doc.pdf', {'page_range': list(range(25))})
+
+    assert converter.PdfConverter.call_args.kwargs['config']['pdftext_workers'] == 1

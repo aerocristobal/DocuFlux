@@ -629,7 +629,7 @@ class TestConvertWithMarker:
         # PdfConverter was called with config=options
         call_kwargs = sys.modules['marker.converters.pdf'].PdfConverter.call_args
         assert call_kwargs is not None
-        assert call_kwargs[1].get('config') == options
+        assert call_kwargs[1].get('config') == {**options, 'pdftext_workers': 1}
 
 
 # ============================================================
@@ -871,7 +871,7 @@ class TestMarkerMode:
                 patch('tasks.get_model_dict', return_value={}), \
                 patch.dict(sys.modules, {'marker.converters.pdf': pdf}):
             tasks.conversion._run_marker('in.pdf', options)
-        assert pdf.PdfConverter.call_args.kwargs['config'] == expected
+        assert pdf.PdfConverter.call_args.kwargs['config'] == {**expected, 'pdftext_workers': 1}
         assert options == {'force_ocr': False}
 
 

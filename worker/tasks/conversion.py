@@ -264,6 +264,9 @@ def _run_marker(input_path, options):
     from marker.converters.pdf import PdfConverter
     artifacts = _pkg.get_model_dict()
     config = dict(options)
+    # pdftext would otherwise start a process pool for 20 pages or more, which
+    # Celery's prefork children, being daemonic, are not allowed to do.
+    config['pdftext_workers'] = 1
     if _pkg.app_settings.marker_mode:
         config['mode'] = _pkg.app_settings.marker_mode
     converter = PdfConverter(artifact_dict=artifacts, config=config)
