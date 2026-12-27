@@ -87,6 +87,8 @@ Measured on an M1 Max with llama.cpp: about 8 seconds per page for digital PDFs 
 
 Where a PDF has bookmarks that match its headings, heading levels come from the bookmarks instead, for documents of any length.
 
+Marker can keep only the first line of a table cell that holds several paragraphs or bullets. For ruled tables in a PDF with a text layer, the cells are read from the PDF instead, when that keeps every word Marker had and adds text or rejoins a split table. Scanned pages, borderless tables and `force_ocr` jobs are left as Marker wrote them.
+
 A failed batch is retried once. If it fails again, the finished batches are kept for 24 hours, and **Retry** in the web UI continues from the first unfinished one. `MARKER_MODE=fast` is quicker for digital PDFs, but uses the OCR model only where a page has no usable text.
 
 If the engine does not start, check `~/.cache/docuflux/llama-server.log`.

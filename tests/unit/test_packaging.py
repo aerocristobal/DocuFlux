@@ -34,6 +34,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 # updated when a new dependency appears, instead of silently rotting into a snapshot.
 IMPORT_TO_DIST = {
     'PIL': 'Pillow',
+    'pdfplumber': 'pdfplumber',
     'boto3': 'boto3',
     'celery': 'celery',
     'cryptography': 'cryptography',
@@ -77,7 +78,7 @@ SATISFIED_BY = {
 # Marker and everything it drags in are deliberately absent from the CPU image
 # (see the note in worker/requirements-false.txt). Excuse them only when the variant
 # genuinely ships no Marker.
-MARKER_STACK = {'marker-pdf', 'torch', 'pypdfium2', 'Pillow'}
+MARKER_STACK = {'marker-pdf', 'torch', 'pypdfium2', 'Pillow', 'pdfplumber'}
 
 # Python import name -> the apt package providing the binary it shells out to.
 BINARY_PACKAGES = {

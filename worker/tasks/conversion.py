@@ -16,6 +16,7 @@ import tasks as _pkg
 from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings
 from outline import apply_outline
+from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
 from quality import score_markdown
 from table_postprocess import normalize_tables
@@ -148,7 +149,7 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
             f.write(text)
 
     if not batched:
-        return _apply_bookmarks(job_id, input_path, output_path, text), file_count
+        return _finish_from_pdf(job_id, input_path, output_path, text, options), file_count
 
     # Through the storage API: a local stage is wiped between task runs.
     if include_images:
@@ -163,7 +164,31 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
     if end < page_count:
         return None
     text, file_count = _join_batches(job_id, output_path, images_dir, page_count)
-    return _apply_bookmarks(job_id, input_path, output_path, text), file_count
+    return _finish_from_pdf(job_id, input_path, output_path, text, options), file_count
+
+
+def _finish_from_pdf(job_id, input_path, output_path, text, options):
+    """Correct the finished Markdown with what the PDF itself records."""
+    # force_ocr says the text layer is not to be trusted.
+    if not options.get('force_ocr'):
+        text = _recover_table_text(job_id, input_path, output_path, text)
+    return _apply_bookmarks(job_id, input_path, output_path, text)
+
+
+def _recover_table_text(job_id, input_path, output_path, text):
+    """Restore table text Marker dropped, from the PDF's text layer."""
+    if not any(line.startswith('|') for line in text.split('\n')):
+        return text
+    try:
+        recovered, count = recover_tables(text, read_tables(input_path))
+        if count:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(recovered)
+            logging.info(f"Rebuilt {count} tables of job {job_id} from the PDF's text layer")
+        return recovered
+    except Exception as e:
+        logging.warning(f"Could not recover table text for job {job_id}: {e}")
+        return text
 
 
 def _apply_bookmarks(job_id, input_path, output_path, text):
