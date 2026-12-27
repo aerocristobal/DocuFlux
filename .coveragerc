@@ -3,7 +3,7 @@
 # Most of what this suite guards is error handling, which lives in branches.
 branch = True
 # web/app.py calls eventlet.monkey_patch() at import. Where that succeeds — CI's
-# Python 3.11, and any deployment — coverage loses everything running in a green
+# Python 3.15, and any deployment — coverage loses everything running in a green
 # thread unless told about the concurrency library, and reports code as unrun that
 # demonstrably ran. It silently no-ops where monkey-patching fails (Python 3.14),
 # which is why measuring locally and enforcing in CI disagreed by 1.5 points and
