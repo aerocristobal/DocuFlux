@@ -32,3 +32,7 @@ marker-pdf[full]==2.0.0
 
 # SLM support, CPU only. No arm64 Linux wheel is published; compiles from source.
 llama-cpp-python
+
+# Reads ruled tables from a PDF's text layer (shared/pdf_tables.py)
+# 0.11.10 needs Pillow 12, which marker-pdf 2.0.0 (Pillow<11) rules out
+pdfplumber>=0.11,<0.11.10

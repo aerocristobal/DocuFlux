@@ -36,3 +36,7 @@ llama-cpp-python[cuda]
 # CVE-2026-25990 (Pillow>=12.1.1) remains unresolved — marker-pdf 2.0.0 pins Pillow<11.
 # The existing Pillow>=12.1.1 pin for CPU builds is kept separate; GPU builds use the
 # marker-pdf–managed Pillow<11 to avoid the CVE while preserving Marker compatibility.
+
+# Reads ruled tables from a PDF's text layer (shared/pdf_tables.py)
+# 0.11.10 needs Pillow 12, which marker-pdf 2.0.0 (Pillow<11) rules out
+pdfplumber>=0.11,<0.11.10
