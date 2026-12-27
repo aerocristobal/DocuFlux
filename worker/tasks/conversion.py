@@ -15,6 +15,7 @@ from werkzeug.utils import secure_filename
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings
+from outline import apply_outline
 from pandoc_options import build_pandoc_cmd
 from quality import score_markdown
 from table_postprocess import normalize_tables
@@ -147,7 +148,7 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
             f.write(text)
 
     if not batched:
-        return text, file_count
+        return _apply_bookmarks(job_id, input_path, output_path, text), file_count
 
     # Through the storage API: a local stage is wiped between task runs.
     if include_images:
@@ -161,7 +162,26 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
 
     if end < page_count:
         return None
-    return _join_batches(job_id, output_path, images_dir, page_count)
+    text, file_count = _join_batches(job_id, output_path, images_dir, page_count)
+    return _apply_bookmarks(job_id, input_path, output_path, text), file_count
+
+
+def _apply_bookmarks(job_id, input_path, output_path, text):
+    """Take heading levels from the PDF's outline, if it has a matching one."""
+    try:
+        import pypdfium2 as pdfium
+        pdf_doc = pdfium.PdfDocument(input_path)
+        bookmarks = [(b.level, b.get_title()) for b in pdf_doc.get_toc()]
+        pdf_doc.close()
+        relevelled, matched = apply_outline(text, bookmarks)
+        if matched:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(relevelled)
+            logging.info(f"Heading levels of job {job_id} set from {matched} of {len(bookmarks)} bookmarks")
+        return relevelled
+    except Exception as e:
+        logging.warning(f"Could not apply PDF bookmarks for job {job_id}: {e}")
+        return text
 
 
 def _join_batches(job_id, output_path, images_dir, page_count):
