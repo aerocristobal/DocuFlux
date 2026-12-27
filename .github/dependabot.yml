@@ -9,8 +9,8 @@ updates:
     schedule:
       interval: "weekly"
     ignore:
-      # ubuntu is pinned to 22.04 to match the CUDA base image the GPU build
-      # uses. Python comes from uv, not the distro (see worker/Dockerfile).
+      # ubuntu is pinned to 26.04 to match the CUDA base image the GPU build
+      # uses. Move both together.
       - dependency-name: "ubuntu"
   - package-ecosystem: "docker"
     directory: "/mcp_server"

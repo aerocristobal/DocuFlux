@@ -6,15 +6,15 @@
 # Build argument to control GPU vs CPU build
 ARG BUILD_GPU=true
 
-# uv supplies the Python interpreter: Ubuntu 22.04 ships 3.10, and the official
-# python images need a newer glibc than 22.04 has.
+# uv supplies the Python interpreter: Ubuntu 26.04 ships 3.14, and the web image and CI
+# run 3.15.
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Stage 1: Base image selection (GPU with CUDA or CPU-only Ubuntu)
-FROM nvcr.io/nvidia/cuda:12.2.2-cudnn8-devel-ubuntu22.04@sha256:217134b60289ced62b47463be32584329baf35cb55a9ccda6626b91bd59803be AS base-true
-FROM ubuntu:22.04 AS base-false
+FROM nvcr.io/nvidia/cuda:13.3.1-cudnn-devel-ubuntu26.04@sha256:ac4f1f98a10e63a6c6fec134f6e234205f92498f794a49ea674fad3192f54a37 AS base-true
+FROM ubuntu:26.04 AS base-false
 # Apple Silicon: no GPU inside the container; the model server runs on the host.
-FROM ubuntu:22.04 AS base-metal
+FROM ubuntu:26.04 AS base-metal
 
 # Select base based on BUILD_GPU argument
 FROM base-${BUILD_GPU} AS base
@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     git-lfs \
     curl \
     libgl1 \
-    libglib2.0-0 \
+    libglib2.0-0t64 \
     tesseract-ocr \
     poppler-utils \
     ninja-build \
@@ -107,7 +107,7 @@ ENV HF_DATASETS_CACHE=/app/.cache/huggingface/datasets
 
 # Copy appropriate requirements file based on build mode
 COPY worker/requirements-${BUILD_GPU}.txt requirements-build.txt
-RUN --mount=type=cache,id=pip-worker-cpython315,target=/root/.cache/pip \
+RUN --mount=type=cache,id=pip-worker-cpython315-ubuntu2604,target=/root/.cache/pip \
     pip3 install --upgrade pip setuptools
 # llama-cpp-python publishes no wheel on PyPI, so a plain install compiles llama.cpp from
 # source. The CPU build takes its wheel from upstream's CPU index instead, which turns
@@ -127,12 +127,13 @@ RUN --mount=type=cache,id=pip-worker-cpython315,target=/root/.cache/pip \
 # which is a separate change that needs a real GPU image build to verify.
 #
 # Source builds need the multiarch include directory named: the uv interpreter does not add
-# it, and Pillow would then miss Ubuntu's tiff.h.
+# it, and Pillow would then miss Ubuntu's tiff.h. -Wno-incompatible-pointer-types is for
+# Pillow 10.4.0, which GCC 14 and newer otherwise reject.
 #
 # The metal build takes torch from PyTorch's CPU index first, because PyPI's Linux
 # wheels (arm64 included) pull in the multi-gigabyte CUDA toolkit.
-RUN --mount=type=cache,id=pip-worker-cpython315,target=/root/.cache/pip \
-    export CFLAGS="-I/usr/include/$(gcc -print-multiarch)"; \
+RUN --mount=type=cache,id=pip-worker-cpython315-ubuntu2604,target=/root/.cache/pip \
+    export CFLAGS="-I/usr/include/$(gcc -print-multiarch) -Wno-incompatible-pointer-types"; \
     if [ "$BUILD_GPU" = "false" ]; then \
         pip3 install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
             llama-cpp-python; \
