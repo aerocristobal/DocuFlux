@@ -479,7 +479,9 @@ def test_overlay_keeps_the_redis_password_and_repo_root_context(overlay):
             if str(value).startswith('redis://'):
                 assert value.startswith('redis://:pw@'), f'{name}: {key} has no password'
         if 'worker/Dockerfile' in (service.get('build') or {}).get('dockerfile', ''):
-            assert service['build']['context'] == str(REPO_ROOT), name
+            # Not a string compare: compose takes its casing from $PWD, which on a
+            # case-insensitive filesystem can differ from the resolved path.
+            assert os.path.samefile(service['build']['context'], REPO_ROOT), name
 
 
 # Which service reads which on-demand OCR setting.

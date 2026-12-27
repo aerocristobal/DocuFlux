@@ -365,6 +365,13 @@ WEBHOOK_GET_SCHEMA = {
 
 class TestWebhookContracts:
 
+    @pytest.fixture(autouse=True)
+    def public_dns(self):
+        """Registration resolves the hostname; keep real DNS out of the test."""
+        with patch('webhook_validation.socket.getaddrinfo',
+                   return_value=[(2, 1, 0, '', ('93.184.216.34', 0))]):
+            yield
+
     def test_register_success_shape(self, client, mock_redis, api_headers):
         job_id = str(uuid.uuid4())
         mock_redis.hgetall.return_value = {

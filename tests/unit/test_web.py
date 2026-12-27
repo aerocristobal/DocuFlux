@@ -91,11 +91,10 @@ def test_convert_invalid_extension(client):
     assert b"mismatch" in response.data
 
 @patch('os.path.getsize')
-@patch('magic.Magic')
 @patch('app.check_disk_space')
 @patch('app.redis_client')
 @patch('app.celery')
-def test_convert_success(mock_celery, mock_redis, mock_disk, mock_magic, mock_getsize, client):
+def test_convert_success(mock_celery, mock_redis, mock_disk, mock_getsize, client):
     mock_disk.return_value = True
     mock_getsize.return_value = 100  # Small file, goes to high_priority queue
 
