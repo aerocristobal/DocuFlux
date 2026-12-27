@@ -70,7 +70,6 @@ class Settings(BaseSettings):
     # Story 1.2: minimum shared/quality.py score (0-100) Pandoc output must
     # meet for the hybrid engine to accept it; below this, falls back to Marker.
     hybrid_quality_threshold: int = Field(60, validation_alias="HYBRID_QUALITY_THRESHOLD")
-    max_marker_pages: int = Field(600, validation_alias="MAX_MARKER_PAGES")
     # Only enforced by Celery's prefork pool; the solo pool ignores time limits.
     # The upper bound keeps the longest job (Marker+SLM, 300 s more) under the
     # 3600 s after which Redis redelivers an unacknowledged task.

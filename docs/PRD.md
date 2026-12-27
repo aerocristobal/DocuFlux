@@ -129,7 +129,7 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 ### 5.2 AI PDF→Markdown
 
 - **FR-2.0** `pdf_ocr`: CPU-only Tesseract OCR for scanned PDFs, size-routed like Pandoc (never the `gpu` queue). With `OCR_MODE=cpu_only` the Marker formats (`pdf_marker`, `pdf_hybrid`, `pdf_marker_slm`) are rejected with HTTP 409.
-- **FR-2.1** `pdf_marker`: Marker AI conversion with layout awareness, table detection, and image extraction. Page limit 600 (`MAX_MARKER_PAGES`); optional `force_ocr` and `use_llm` flags.
+- **FR-2.1** `pdf_marker`: Marker AI conversion with layout awareness, table detection, and image extraction. No page limit; PDFs are converted in 25-page batches, each bounded by `MARKER_TIME_LIMIT_SECONDS`; optional `force_ocr` and `use_llm` flags.
 - **FR-2.2** `pdf_hybrid`: try Pandoc first; if the Story 1.1 quality scorer rates the output below `HYBRID_QUALITY_THRESHOLD` (default 60), fall back to Marker.
 - **FR-2.3** `pdf_marker_slm`: Marker followed by SLM refinement of OCR artifacts in 600-word chunks.
 - **FR-2.4** Extracted images are written to an `images/` subdirectory with Markdown references rewritten accordingly; multi-file outputs are zipped on download.
@@ -270,7 +270,7 @@ The prioritized improvement backlog — 6 epics, 31 stories across conversion qu
 |---|-----------------|--------|
 | 1 | The worker GPU image is on CUDA 12.2.2 (`worker/Dockerfile`); the `llama-cpp-python[cuda]` wheel variant must keep matching it on any CUDA bump. The PyTorch wheel index in the GPU build is still `cu118`. | SLM GPU acceleration compatibility |
 | 2 | Should TinyLlama be replaced by a stronger small model (e.g., Qwen/Phi class) for metadata? | Metadata quality vs CPU/VRAM budget |
-| 3 | Is the 600-page Marker limit right? Large books/manuals exceed it. | Capability ceiling for key use cases |
+| 3 | The SLM cleanup pass rejoins text by words, which loses Markdown line structure. Should it chunk by block? | Tables and headings in SLM output |
 | 4 | Marker license/upstream cadence — upgraded to 2.0.0 (v2 client/server model); upgrade policy undefined. | Supply-chain and quality drift |
 | 5 | Eventlet is in maintenance mode upstream; Flask-SocketIO async-mode migration may be needed. | Web tier rearchitecture risk |
 | 6 | No SLO ownership: metrics exist but no alert thresholds are enforced as commitments. | Operational ambiguity |

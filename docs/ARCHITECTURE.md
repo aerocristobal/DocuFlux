@@ -163,7 +163,7 @@ flowchart TB
 flowchart TB
     REQ[job dequeued] --> Q{engine?}
     Q -->|pandoc formats| P[convert_document<br/>pandoc subprocess, 500s timeout<br/>hard limit 600s]
-    Q -->|pdf_marker| M[convert_with_marker<br/>page limit check via pypdfium2<br/>Marker v2 client → surya-vlm, hard limit 1200s]
+    Q -->|pdf_marker| M[convert_with_marker<br/>Marker v2 client → surya-vlm<br/>25 pages per run, hard limit 1200s each]
     Q -->|pdf_marker_slm| MS[convert_with_marker_slm<br/>Marker + SLM refine in 600-word chunks<br/>hard limit 1500s]
     Q -->|pdf_ocr| O[convert_with_ocr<br/>Tesseract, light lane]
     Q -->|pdf_hybrid| H[convert_with_hybrid]
