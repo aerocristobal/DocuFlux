@@ -24,6 +24,7 @@ Reason codes (stable, machine-readable):
     high_empty_page_ratio   too many pages produced little or no text
     excess_output           too many words or chars per page
     repetitive_output       document contains excessive repetition
+    number_mismatch         numbers differ from the PDF's text layer (add_number_check)
 
 Grades:
     good   score >= 75 and no blocking reason codes
@@ -306,3 +307,23 @@ def score_markdown(markdown: str, page_count: Optional[int] = None,
         grade = GRADE_GOOD
 
     return QualityReport(grade=grade, score=score, reason_codes=reason_codes, metrics=metrics)
+
+
+NUMBER_MISMATCH_PENALTY = 30     # enough that a flagged document is never "good"
+
+
+def add_number_check(report: QualityReport, check: dict) -> QualityReport:
+    """Add the comparison of the output's numbers with the PDF's text layer."""
+    report.metrics.update({
+        "numbers_misread": float(check.get("misread", 0)),
+        "numbers_missing": float(check.get("missing", 0)),
+        "numbers_corrected": float(check.get("corrected", 0)),
+    })
+    if check.get("misread"):
+        report.reason_codes.append("number_mismatch")
+        report.score = max(0, report.score - NUMBER_MISMATCH_PENALTY)
+        if report.score < 45:
+            report.grade = GRADE_POOR
+        elif report.grade == GRADE_GOOD:
+            report.grade = GRADE_FAIR
+    return report
