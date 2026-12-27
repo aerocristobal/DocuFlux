@@ -148,6 +148,15 @@ def pytest_sessionfinish(session, exitstatus):
         pass
 
 
+@pytest.fixture(autouse=True)
+def _conversion_log_in_tmp(tmp_path_factory, monkeypatch):
+    """Keep test conversions out of the real data/conversion_errors.jsonl."""
+    log = str(tmp_path_factory.mktemp('log') / 'conversion_errors.jsonl')
+    for name in ('tasks.conversion', 'worker.tasks.conversion'):
+        if name in sys.modules:
+            monkeypatch.setattr(sys.modules[name], 'CONVERSION_LOG', log, raising=False)
+
+
 @pytest.fixture(scope='session')
 def test_settings():
     """

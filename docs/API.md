@@ -205,6 +205,19 @@ path, or OCR), it's included regardless of grade:
 }
 ```
 
+**Number check** (Marker conversions of PDFs with a text layer, unless
+`force_ocr`). Numbers in the output are compared with the PDF's own text.
+Misread numbers in table rows are corrected where the rest of the row
+identifies them. `metrics` then also has `numbers_misread`, `numbers_missing`
+and `numbers_corrected`; any remaining misread adds the reason
+`number_mismatch`, so the grade is at best `fair`. These are leads to check,
+not proof: notation such as exponents can differ without being wrong.
+
+Each checked conversion also adds a line to `data/conversion_errors.jsonl` with
+the file name, coverage, finding counts and the numbers corrected or in doubt.
+The file is not cleaned up automatically. For one document's details, run
+`python scripts/conversion_errors.py input.pdf output.md`.
+
 **Error Responses**: 400 (invalid UUID), 404 (not found)
 
 ---
@@ -740,6 +753,7 @@ if status["status"] == "success":
 
 ### Unreleased
 
+- PDF conversions correct misread table numbers from the text layer, and report `number_mismatch` in `quality`
 - `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` removes a captured page
 - Capture sessions accept `ocr_engine`
 - `GET /api/v1/capture/health`; the session status endpoint now reports `job_status`, `progress`, `error` and `download_url`

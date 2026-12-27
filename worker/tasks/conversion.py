@@ -15,10 +15,11 @@ from werkzeug.utils import secure_filename
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings
+from conversion_check import analyse, correct_table_numbers, read_pages, track
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
-from quality import score_markdown
+from quality import add_number_check, score_markdown
 from table_postprocess import normalize_tables
 
 # Output formats whose content is Markdown (eligible for quality scoring, 1.1).
@@ -64,6 +65,10 @@ def _score_quality(job_id, markdown_text):
         except (TypeError, ValueError):
             page_count = None
         report = score_markdown(markdown_text, page_count=page_count)
+        check = _pkg.redis_client.hget(f"job:{job_id}", 'number_check')
+        counts = json.loads(check) if isinstance(check, (str, bytes)) and check else None
+        if isinstance(counts, dict):
+            add_number_check(report, counts)
         quality_meta = report.to_metadata()
         logging.info(
             f"Quality for job {job_id}: grade={report.grade} "
@@ -170,9 +175,49 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
 def _finish_from_pdf(job_id, input_path, output_path, text, options):
     """Correct the finished Markdown with what the PDF itself records."""
     # force_ocr says the text layer is not to be trusted.
-    if not options.get('force_ocr'):
+    trusted = not options.get('force_ocr')
+    check = ''
+    if trusted:
         text = _recover_table_text(job_id, input_path, output_path, text)
+        text, check = _check_numbers(job_id, input_path, output_path, text)
+    _pkg.update_job_metadata(job_id, {'number_check': check})
     return _apply_bookmarks(job_id, input_path, output_path, text)
+
+
+# One line per checked conversion, kept after the job's own files are removed.
+CONVERSION_LOG = 'data/conversion_errors.jsonl'
+
+
+def _check_numbers(job_id, input_path, output_path, text):
+    """Correct misread table numbers and record what still differs from the PDF.
+
+    Returns (markdown, JSON counts for the quality report, or '' if unchecked).
+    """
+    try:
+        pages = read_pages(input_path)
+        corrected_text, fixed = correct_table_numbers(text, pages)
+        if fixed:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(corrected_text)
+            text = corrected_text
+            logging.info(f"Corrected {len(fixed)} table numbers of job {job_id} from the PDF's text layer")
+        result = analyse(pages, text)
+    except Exception as e:
+        logging.warning(f"Could not check numbers of job {job_id}: {e}")
+        return text, ''
+    if result['coverage'] is None:  # no usable text layer to compare with
+        check = ''
+    else:
+        check = json.dumps({'misread': len(result['likely_misreads']),
+                            'missing': len(result['missing_numbers']),
+                            'corrected': len(fixed)})
+    try:
+        track(CONVERSION_LOG, os.path.basename(input_path), result, job_id=job_id,
+              mode=_pkg.app_settings.marker_mode, corrected=fixed,
+              misreads=result['likely_misreads'])
+    except Exception as e:
+        logging.warning(f"Could not log the check of job {job_id}: {e}")
+    return text, check
 
 
 def _recover_table_text(job_id, input_path, output_path, text):

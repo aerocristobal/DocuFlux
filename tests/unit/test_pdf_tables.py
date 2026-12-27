@@ -88,7 +88,8 @@ def test_conversion_rebuilds_tables_unless_the_text_layer_is_distrusted(tmp_path
     out = tmp_path / 'doc.md'
     out.write_text(DAMAGED)
 
-    with patch.object(conversion, 'read_tables', return_value=[FULL]):
+    with patch.object(conversion, 'read_tables', return_value=[FULL]), \
+            patch.object(conversion._pkg, 'update_job_metadata'):
         text = conversion._finish_from_pdf('job', 'missing.pdf', str(out), DAMAGED, {'force_ocr': force_ocr})
 
     assert ('Better forecasting' in text) is rebuilt
