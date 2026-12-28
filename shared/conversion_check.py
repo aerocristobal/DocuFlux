@@ -54,19 +54,28 @@ def markdown_words(markdown):
 def strip_running_lines(pages):
     """Drop running headers, footers and page numbers, which converters omit.
 
-    Only the first and last two lines of a page can be one.
+    Only the first and last two lines of a page can be one. It is one if it
+    recurs on most pages, or if a number at its start or end counts up with the
+    pages, as the footers of left and right pages do on half of them each.
     """
     def key(line):
         return re.sub(r'\d+', '#', line.strip().lower())
+
+    def folios(line, page):
+        ends = re.findall(r'^\d+(?=\s|$)|(?<=\s)\d+$', line.strip())
+        return [(key(line), int(n) - page) for n in ends]
 
     split = [[line for line in page.split('\n') if line.strip()] for page in pages]
     edges = [{i for i in (0, 1, len(p) - 2, len(p) - 1) if 0 <= i < len(p)} for p in split]
     seen = Counter(k for p, at in zip(split, edges) for k in {key(p[i]) for i in at})
     limit = max(3, len(pages) // 2 + 1)
+    counted = Counter(f for n, (p, at) in enumerate(zip(split, edges))
+                      for f in {f for i in at for f in folios(p[i], n)})
     return ['\n'.join(line for i, line in enumerate(p)
                       if not (len(p) >= 5 and i in at and (line.strip().isdigit()
-                                           or (len(pages) >= 4 and seen[key(line)] >= limit))))
-            for p, at in zip(split, edges)]
+                                           or (len(pages) >= 4 and seen[key(line)] >= limit)
+                                           or any(counted[f] >= 3 for f in folios(line, n)))))
+            for n, (p, at) in enumerate(zip(split, edges))]
 
 
 def page_problem(text):

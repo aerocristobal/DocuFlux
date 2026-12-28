@@ -60,6 +60,23 @@ def test_running_headers_are_ignored():
     assert not analyse(pages, '\n'.join([body] * 5))['missing']
 
 
+def test_footers_counting_up_on_alternate_pages_are_ignored_but_misreads_are_not():
+    body = '\n'.join(['Opening words.', 'More words.', PARA, 'Closing words.', 'The end.'])
+    feet = [f'{n} | RECORDS' if n % 2 == 0 else f'THE DESK | {n}' for n in range(100, 112)]
+    pages = [f'{body}\n{foot}' for foot in feet]
+    output = '\n\n'.join([body] * 12)
+    assert not analyse(pages, output)['missing_numbers']
+    misread = analyse(pages, output.replace('4821', '4827', 1))
+    assert misread['likely_misreads'] == [('4821', '4827')]
+
+
+def test_edge_numbers_that_do_not_count_up_with_the_pages_are_kept():
+    body = '\n'.join(['Opening words.', 'More words.', PARA, 'Closing words.', 'The end.'])
+    totals = ['5310', '9990', '7045']  # on too few pages to be a running footer
+    pages = [f'{body}\nDepot total {total}' for total in totals] + [body] * 5
+    assert analyse(pages, '\n\n'.join([body] * 8))['missing_numbers'] == sorted(totals)
+
+
 def test_repeated_body_text_is_neither_header_nor_loop():
     pages = [f'Chapter {n}\nIntro\nThis is the body of page {n} of the check.\nMore\nEnd' for n in range(1, 11)]
     result = analyse(pages, '\n\n'.join(pages))

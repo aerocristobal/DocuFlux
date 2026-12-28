@@ -4,8 +4,6 @@ The PDFs are synthetic; tests/fixtures/pdf/make_fixtures.py writes them.
 """
 from pathlib import Path
 
-import pytest
-
 from conversion_check import analyse, read_pages
 from pdf_figures import figure_rects
 
@@ -24,8 +22,6 @@ def test_every_figure_page_reports_its_picture_and_the_shaded_page_none():
     assert [len(rects) for rects in found.values()] == [1, 1, 1, 1]
 
 
-@pytest.mark.xfail(strict=True, reason='running footers on fewer than '
-                   'half the pages are counted as content, then paired with unrelated numbers')
 def test_page_numbers_are_not_reported_as_misread_values():
     table = ('| Item | Count |\n| --- | --- |\n| Lamps | 13 |\n| Desks | 15 |\n'
              '| Chairs | 12 |\n| Shelves | 11 |')
