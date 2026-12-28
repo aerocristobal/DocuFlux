@@ -16,6 +16,13 @@ _UNESCAPED_PIPE = re.compile(r'(?<!\\)\|')
 _HEADING = re.compile(r'^(#{1,6})(\s+)(.*)$')
 _CONTINUED = re.compile(r'\b(continued|cont\.|cont’d|cont\'d)', re.I)
 _NOT_PROSE = re.compile(r'^(#|\||>|[-*+]\s|\d+[.)]\s|```|!\[|<)')
+# What a link jumps to; it says nothing about what kind of block it starts.
+_ANCHORS = re.compile(r'^(?:<span id="page-[^"]*"></span>)*')
+# The text of a link may hold brackets: escaped ones, or one nested pair.
+_INTERNAL_LINK = re.compile(
+    r'\[((?:\\.|[^\[\]\\]|\[(?:\\.|[^\[\]\\])*\])*)\]\(#(page-[^)\s]*)\)')
+# Marker writes the links inside table cells as HTML.
+_INTERNAL_HTML_LINK = re.compile(r'<a href=["\']#(page-[^"\']*)["\']>(.*?)</a>', re.S)
 
 
 def _cells(row):
@@ -54,12 +61,15 @@ def _join_blocks(before, after):
             return before[:-1] + after[1:], 'code block merged'
 
     tail, head = before[-1].rstrip(), after[0].lstrip()
-    if _NOT_PROSE.match(before[0]) or _NOT_PROSE.match(head) or not head[:1].islower():
+    anchors = _ANCHORS.match(head)[0]
+    head = head[len(anchors):]
+    if (_NOT_PROSE.match(_ANCHORS.sub('', before[0])) or _NOT_PROSE.match(head)
+            or not head[:1].islower()):
         return None, None
     if re.search(r'[a-z]-$', tail):
-        return before[:-1] + [tail[:-1] + head] + after[1:], 'paragraph merged'
+        return before[:-1] + [tail[:-1] + anchors + head] + after[1:], 'paragraph merged'
     if re.search(r'[a-z,;]$', tail):
-        return before[:-1] + [f'{tail} {head}'] + after[1:], 'paragraph merged'
+        return before[:-1] + [f'{tail} {anchors}{head}'] + after[1:], 'paragraph merged'
     return None, None
 
 
@@ -101,6 +111,26 @@ def join_parts(parts):
                 blocks = blocks[1:]
         joined.extend(blocks)
     return '\n\n'.join('\n'.join(block) for block in joined) + '\n', findings
+
+
+def unlink_dangling(text):
+    """Leave as plain text each internal link whose anchor is not in the document.
+
+    Returns (markdown, number of links unlinked).
+    """
+    anchors = set(re.findall(r'id=["\'](page-[^"\']*)["\']', text))
+    unlinked = 0
+
+    def keep(match, anchor, words):
+        nonlocal unlinked
+        if anchor in anchors:
+            return match[0]
+        unlinked += 1
+        return words
+
+    text = _INTERNAL_LINK.sub(lambda m: keep(m, m[2], m[1]), text)
+    text = _INTERNAL_HTML_LINK.sub(lambda m: keep(m, m[1], m[2]), text)
+    return text, unlinked
 
 
 def _plain(title):

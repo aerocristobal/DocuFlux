@@ -1,4 +1,7 @@
-"""Marker renderers for captured pages and PDFs. Imported by name, only where Marker is installed."""
+"""Marker renderers for captured pages and PDFs. Imported by name, only where Marker is installed.
+
+Importing this module also changes how pdftext numbers a PDF's internal links.
+"""
 import logging
 import re
 from html import unescape
@@ -10,6 +13,10 @@ from marker.schema import BlockTypes
 from marker.schema.polygon import PolygonBox
 from marker.schema.registry import get_block_class
 from marker.settings import settings
+
+import pdftext.extraction
+from pdftext.pdf.links import get_links, merge_links
+from pdftext.schema import PageReference
 
 _IMG = re.compile(r'<img\b[^>]*>')
 _IMG_WITH_SOURCE = re.compile(r'<img\b[^>]*\bsrc=["\'][^"\']')
@@ -43,6 +50,34 @@ _ADDRESS_GOES_ON = re.compile(r'[\w/=&%#?~+-]|\.\w')
 _UNFINISHED = tuple('/=&%#?~+-_')
 # Far enough around a raised part to see the address it is in.
 _NEARBY = 500
+
+
+def _add_links_and_refs(pages, pdf):
+    """pdftext's function of this name, numbering link targets over the whole PDF.
+
+    A long PDF is converted a batch of pages at a time. pdftext only knows the
+    links on the pages it was given, so a target linked from another batch got
+    no anchor, and each batch numbered the targets differently.
+    """
+    refs = PageReference()
+    for page_idx in range(len(pdf)):
+        try:
+            links = get_links(page_idx, pdf)
+        except Exception:  # a page of another batch must not fail this one
+            logging.warning("Could not read the links of PDF page %s", page_idx + 1, exc_info=True)
+            continue
+        for link in links:
+            target, position = link['dest_page'], link['dest_pos']
+            # The same links merge_links makes a target of.
+            if target is not None and (position or target != page_idx):
+                refs.add_ref(target, position or [0.0, 0.0])
+    for page in pages:
+        merge_links(page, pdf, refs)
+    for page in pages:
+        page['refs'] = refs.get_refs(page['page'])
+
+
+pdftext.extraction.add_links_and_refs = _add_links_and_refs
 
 
 def _is_empty_picture(html):

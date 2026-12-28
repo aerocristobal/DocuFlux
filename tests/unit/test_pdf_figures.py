@@ -97,11 +97,17 @@ def restore(monkeypatch):
         'marker.schema.polygon': {'PolygonBox': SimpleNamespace(
             from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))},
         'marker.schema.registry': {'get_block_class': lambda kind: kind},
+        'pdftext': {},
+        'pdftext.extraction': {},
+        'pdftext.pdf': {},
+        'pdftext.pdf.links': {'get_links': None, 'merge_links': None},
+        'pdftext.schema': {'PageReference': None},
     }
     for name, attributes in stubs.items():
         module = types.ModuleType(name)
         vars(module).update(attributes)
         monkeypatch.setitem(sys.modules, name, module)
+    sys.modules['pdftext'].extraction = sys.modules['pdftext.extraction']
     monkeypatch.delitem(sys.modules, 'tasks.marker_renderer', raising=False)
     renderer = importlib.import_module('tasks.marker_renderer')
 

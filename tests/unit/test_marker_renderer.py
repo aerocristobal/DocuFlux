@@ -19,6 +19,26 @@ def block(name, kind, html='', children=()):
     return SimpleNamespace(id=_Id(name, kind), html=html, children=list(children))
 
 
+class _PageReference:
+    """pdftext's: targets are numbered per page in the order they are added."""
+
+    def __init__(self):
+        self.pages = {}
+
+    def add_ref(self, page, coord):
+        refs = self.pages.setdefault(page, [])
+        if coord not in refs:
+            refs.append(coord)
+        return f'page-{page}-{refs.index(coord)}'
+
+    def get_refs(self, page):
+        return self.pages.get(page, [])
+
+
+def _merge_links(page, pdf, refs):
+    page['urls'] = [refs.add_ref(link['dest_page'], link['dest_pos']) for link in pdf[page['page']]]
+
+
 @pytest.fixture
 def renderer(monkeypatch):
     class MarkdownRenderer:
@@ -40,6 +60,18 @@ def renderer(monkeypatch):
     polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
     registry = types.ModuleType('marker.schema.registry')
     registry.get_block_class = lambda kind: kind
+    extraction = types.ModuleType('pdftext.extraction')
+    extraction.add_links_and_refs = None
+    pdftext = types.ModuleType('pdftext')
+    pdftext.extraction = extraction
+    links = types.ModuleType('pdftext.pdf.links')
+    links.get_links = lambda page_idx, pdf: pdf[page_idx]  # a fake PDF is its links per page
+    links.merge_links = _merge_links
+    pdftext_schema = types.ModuleType('pdftext.schema')
+    pdftext_schema.PageReference = _PageReference
+    for module in (pdftext, extraction, links, pdftext_schema):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setitem(sys.modules, 'pdftext.pdf', types.ModuleType('pdftext.pdf'))
     for module in (schema, polygon, registry):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setitem(sys.modules, 'marker.renderers.markdown', markdown)
@@ -177,3 +209,26 @@ def test_raised_characters_in_an_address_are_not_superscripts(renderer, html, pl
 def test_real_superscripts_stay(renderer, html):
     figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
     assert figures.extract_html(None, block('doc', 'Document', html))[0] == html
+
+
+def test_link_targets_are_numbered_and_anchored_across_the_whole_pdf(renderer):
+    add_links_and_refs = sys.modules['pdftext.extraction'].add_links_and_refs
+    link = lambda page, y: {'dest_page': page, 'dest_pos': [0.0, y]}
+    pdf = [[link(2, 50.0)], [link(2, 90.0)], []]
+    later, target = {'page': 1}, {'page': 2}
+
+    add_links_and_refs([later], pdf)  # one batch holds the second link,
+    add_links_and_refs([target], pdf)  # another the page both links point at
+
+    assert later['urls'] == ['page-2-1']
+    assert target['refs'] == [[0.0, 50.0], [0.0, 90.0]]
+
+
+def test_a_page_whose_links_cannot_be_read_does_not_stop_the_others(renderer):
+    add_links_and_refs = sys.modules['pdftext.extraction'].add_links_and_refs
+    target = {'page': 2}
+    pdf = {0: [{'dest_page': 2, 'dest_pos': [0.0, 50.0]}], 2: []}  # reading page 1 raises
+
+    add_links_and_refs([target], pdf)
+
+    assert target['refs'] == [[0.0, 50.0]]

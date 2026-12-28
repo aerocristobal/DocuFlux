@@ -50,12 +50,15 @@ def test_a_link_within_one_batch_has_its_anchor():
     assert target and target.group(1) in anchors(text)
 
 
-@pytest.mark.xfail(strict=True, reason='a target outside the batch '
-                   'of the link that points at it gets no anchor')
 def test_every_internal_link_has_its_anchor():
     text = markdown('links')
 
     assert set(re.findall(r'\]\(#(page-[^)]+)\)', text)) <= anchors(text)
+
+
+def test_links_across_batches_stay_links():
+    # Two on the first pages and four in the closing index.
+    assert len(re.findall(r'\]\(#page-', markdown('links'))) == 6
 
 
 def test_the_url_fixture_keeps_its_address():

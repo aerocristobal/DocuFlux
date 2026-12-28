@@ -15,6 +15,7 @@ from marker.output import text_from_rendered
 
 import pypdfium2 as pdfium
 
+from batch_join import join_parts, unlink_dangling
 from tasks.conversion import MARKER_BATCH_PAGES
 
 source, out = Path(sys.argv[1]), Path(sys.argv[2])
@@ -36,6 +37,7 @@ for path in sorted(source.glob('*.pdf')):
         for name, image in images.items():
             image.convert('RGB').save(images_dir / name)
             text = text.replace(f'({name})', f'(images/{name})')
-        parts.append(text)
-    (out / path.stem / f'{path.stem}.md').write_text('\n\n'.join(parts), encoding='utf-8')
+        parts.append((text, start + 1))
+    text, _ = unlink_dangling(join_parts(parts)[0])
+    (out / path.stem / f'{path.stem}.md').write_text(text, encoding='utf-8')
     print('converted', path.name, pages, 'pages')
