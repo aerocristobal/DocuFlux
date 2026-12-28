@@ -5,6 +5,7 @@ Importing this module also changes how pdftext numbers a PDF's internal links.
 import logging
 import re
 from html import unescape
+from urllib.parse import unquote
 
 from pdf_figures import figure_rects, share_inside
 
@@ -48,6 +49,10 @@ _ADDRESS = re.compile(r'://|\bwww\.|[\w-]\.[a-z]{2,}/')
 # What shows that an address goes on, after the raised part or before it.
 _ADDRESS_GOES_ON = re.compile(r'[\w/=&%#?~+-]|\.\w')
 _UNFINISHED = tuple('/=&%#?~+-_')
+# The tail of an address that wrapped into a block of its own, to be recognised.
+_TAIL_LENGTH = 8
+# A query ending in a digit, such as ?t=45m5, where a letter is no footnote.
+_QUERY_DIGIT = re.compile(r'\?\S*\d$')
 # Far enough around a raised part to see the address it is in.
 _NEARBY = 500
 
@@ -88,7 +93,8 @@ def _plain_addresses(html):
     """Untags parts of web addresses, whose digits are set raised in some fonts.
 
     At the end of an address it may also be a footnote marker. There it is untagged
-    if a link nearby has it in its address, or the address is unfinished without it.
+    if a link nearby has it in its address, the address is unfinished without it, or
+    it is a letter ending a query.
     """
     def plain(part):
         # The end of a block ends a word; the end of a link or bold text does not.
@@ -102,15 +108,22 @@ def _plain_addresses(html):
         # Spaced out, or split over two blocks, it still sits between slashes.
         if before.rstrip().endswith('/') and after.lstrip().startswith('/'):
             return raised
-        word = re.search(r'\S*$', before)[0]
+        word = unescape(re.search(r'\S*$', before)[0])
+        # A redirect link holds the address it leads to percent-encoded.
+        links = [unescape(link) for link in _HREF.findall(around)]
+        links += [unquote(link) for link in links]
         address = _ADDRESS.search(word)
         if not address:
-            return match[0]
+            tail = len(word) >= _TAIL_LENGTH and word.endswith(_UNFINISHED)
+            return raised if tail and any(link.endswith(word + raised) for link in links) else match[0]
         if _ADDRESS_GOES_ON.match(after) or len(raised) > 3:  # too long for a footnote
             return raised
         so_far = word[address.start():]
-        links = [unescape(link) for link in _HREF.findall(around)]
-        if any(so_far + raised in link for link in links):
+        # A hyphen left from a line break is in the text but not in the link.
+        unhyphenated = (so_far + raised).replace('-', '')
+        if any(unhyphenated in link.replace('-', '') for link in links):
+            return raised
+        if len(raised) == 1 and raised.islower() and _QUERY_DIGIT.search(so_far):
             return raised
         complete = any(link.endswith(so_far) for link in links)
         return raised if word.endswith(_UNFINISHED) and not complete else match[0]

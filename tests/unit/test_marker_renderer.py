@@ -186,6 +186,20 @@ def test_the_description_goes_when_the_figure_is_restored(renderer):
      "<p>(<a href='http://bit.ly/2mp2334'>http://bit.ly/</a>2mp2334). It</p>"),
     ("<p>(<a href='http://amzn.to/1K1g10O'>http://amzn.to/</a><sup>1</sup>K1g10<sup>O</sup>)</p>",
      "<p>(<a href='http://amzn.to/1K1g10O'>http://amzn.to/</a>1K1g10O)</p>"),
+    # The second part of a wrapped link is its own block, with no "http" in it.
+    ("<p>http://a.io/06<a href='http://a.io/06/a-b.html?r=all&_r=0'>/a-</a>b.</p>"
+     "<p><a href='http://a.io/06/a-b.html?r=all&_r=0'>html?r=all&amp;_r=</a><sup>0</sup></p>",
+     "<p>http://a.io/06<a href='http://a.io/06/a-b.html?r=all&_r=0'>/a-</a>b.</p>"
+     "<p><a href='http://a.io/06/a-b.html?r=all&_r=0'>html?r=all&amp;_r=</a>0</p>"),
+    # The link goes through a redirect, which holds the address percent-encoded.
+    ("<p><a href='http://r.io/url?q=https%3A%2F%2Fa.io%2Ft-92d64e3&sa=D'>https://a.io/t-</a>92d64e<sup>3</sup></p>",
+     "<p><a href='http://r.io/url?q=https%3A%2F%2Fa.io%2Ft-92d64e3&sa=D'>https://a.io/t-</a>92d64e3</p>"),
+    # A hyphen left from a line break is not in the link's address.
+    ("<p><a href='http://a.io/1K1gd0b'>Less</a> (http://a.io/1K-1gd0<sup>b</sup>) by</p>",
+     "<p><a href='http://a.io/1K1gd0b'>Less</a> (http://a.io/1K-1gd0b) by</p>"),
+    # No link at all, but footnotes are not letters after a query.
+    ('<p><sup>*</sup> http://youtu.be/STuh?t=45m5<sup>s</sup></p>',
+     '<p><sup>*</sup> http://youtu.be/STuh?t=45m5s</p>'),
 ])
 def test_raised_characters_in_an_address_are_not_superscripts(renderer, html, plain):
     figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
@@ -205,6 +219,8 @@ def test_raised_characters_in_an_address_are_not_superscripts(renderer, html, pl
     '<li>http://example.org/page.<sup>4</sup></li><li>Next</li>',
     '<p>on the 4<sup>th</sup> at 4 km/h<sup>2</sup></p>',
     "<p>at http://example.org/.<a href='#page-2-0'><sup>8</sup></a></p>",
+    '<p>http://example.org/find?q=1<sup>2</sup></p>',
+    "<p><a href='http://example.org/a=1'>Total</a>: x=<sup>1</sup></p>",
 ])
 def test_real_superscripts_stay(renderer, html):
     figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
