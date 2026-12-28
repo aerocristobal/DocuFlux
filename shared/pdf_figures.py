@@ -41,7 +41,7 @@ def figure_rects(path, page_indexes):
         """What the image is and where on its page, to the nearest point."""
         left, _, _, top = page.get_bbox()
         l, b, r, t = image.get_bounds()
-        data = hashlib.sha1(bytes(image.get_data(decode_simple=False))).digest()
+        data = hashlib.sha256(bytes(image.get_data(decode_simple=False))).digest()
         return data, round(l - left), round(top - t), round(r - l), round(t - b)
 
     found = {}
