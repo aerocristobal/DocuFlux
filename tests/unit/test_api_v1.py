@@ -7,6 +7,7 @@ Tests the /api/v1/* endpoints for external integration.
 import pytest
 import io
 from unittest.mock import Mock, patch
+import json
 import time
 
 from tests.support.factories import VALID_PDF_BYTES  # noqa: F401
@@ -435,6 +436,30 @@ def test_api_v1_status_success(client, mock_redis):
     assert json_data['download_url'] == f'/api/v1/download/{job_id}'
     assert json_data['is_multifile'] == False
     assert json_data['file_count'] == 1
+
+
+def test_api_v1_status_counts_marker_pages_images_and_tables(client, mock_redis):
+    """Marker's metadata has per-page statistics, not totals."""
+    job_id = '550e8400-e29b-41d4-a716-446655440009'
+    mock_redis.hgetall = Mock(return_value={
+        'status': 'SUCCESS', 'filename': 'test.pdf', 'from': 'pdf', 'to': 'markdown',
+        'engine': 'marker', 'created_at': str(time.time() - 60), 'progress': '100',
+    })
+    stats = [
+        {'page_id': 0, 'block_counts': [['Table', 2], ['TableOfContents', 1]]},
+        {'page_id': 1, 'block_counts': [['Text', 4], ['Table', 1]]},
+    ]
+
+    import web.app as _app
+    _app.storage.save_file(job_id, 'test.md', b'# Converted', folder='output')
+    _app.storage.save_file(job_id, 'images/a.jpeg', b'x', folder='output')
+    _app.storage.save_file(job_id, 'metadata.json',
+                           json.dumps({'page_stats': stats}).encode(), folder='output')
+
+    response = client.get(f'/api/v1/status/{job_id}')
+
+    assert response.get_json()['metadata'] == {
+        'pages': 2, 'images_extracted': 1, 'tables_detected': 3}
 
 
 def test_api_v1_status_good_quality_stays_success(client, mock_redis):
