@@ -104,7 +104,9 @@ def _plain_addresses(html):
         raised = match[1]
         around = html[max(0, match.start() - _NEARBY):match.end() + _NEARBY]
         before = plain(html[max(0, match.start() - _NEARBY):match.start()])
-        after = plain(html[match.end():match.end() + _NEARBY])
+        # A marker right after this one is not the address going on.
+        after = '' if html.startswith('<sup>', match.end()) else plain(
+            html[match.end():match.end() + _NEARBY])
         # Spaced out, or split over two blocks, it still sits between slashes.
         if before.rstrip().endswith('/') and after.lstrip().startswith('/'):
             return raised
@@ -184,8 +186,10 @@ class FigureRenderer(CaptureRenderer):
         pages = {page.page_id: page for page in document.pages}
         for page_id, rects in figure_rects(document.filepath, list(pages)).items():
             page = pages[page_id]
+            # An image in a running header or footer was left out on purpose.
+            accounted_for = (*self.image_blocks, BlockTypes.PageHeader, BlockTypes.PageFooter)
             pictures = [block.polygon.bbox
-                        for block in page.contained_blocks(document, self.image_blocks)]
+                        for block in page.contained_blocks(document, accounted_for)]
             for rect in rects:
                 if sum(share_inside(rect, box) for box in pictures) < _KEPT_SHARE:
                     self._add_picture(document, page, rect)

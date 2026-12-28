@@ -19,7 +19,7 @@ export COPYFILE_DISABLE=1
 # macOS tar would add attributes the container's tar warns about.
 tar() { command tar --no-xattrs "$@"; }
 docker exec "$worker" mkdir -p "$remote/code/tasks" "$remote/out"
-tar -C "$here" -cf - convert.py figures.pdf links.pdf urls.pdf numbers.pdf \
+tar -C "$here" -cf - convert.py figures.pdf links.pdf urls.pdf numbers.pdf letterhead.pdf scan.pdf \
   | docker exec -i "$worker" tar -C "$remote" -xf -
 tar -C "$root/shared" --exclude __pycache__ -cf - . | docker exec -i "$worker" tar -C "$remote/code" -xf -
 tar -C "$root/worker/tasks" --exclude __pycache__ -cf - . \

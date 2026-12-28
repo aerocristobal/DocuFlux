@@ -284,7 +284,41 @@ def numbers():
     return pdf
 
 
-DOCUMENTS = {'figures': figures, 'links': links, 'urls': urls, 'numbers': numbers}
+def logo():
+    """A letterhead mark, wider and taller than an icon."""
+    picture, draw = _canvas(216, 86, (30, 50, 110))
+    draw.text((20, 28), 'HARBOUR', fill='white', font=_font(30))
+    return picture
+
+
+def letterhead():
+    """Every page carries the same logo in its header."""
+    pdf, mark = Pdf(), logo()
+    for number in range(1, 7):
+        page = pdf.page()
+        pdf.image(page, 54, 24, 108, mark)
+        pdf.text(page, 54, 130, f'Minutes, part {number}', size=16, bold=True)
+        first, second = TOPICS[2 * number - 2:2 * number]
+        pdf.paragraph(page, 160, [
+            f'The committee talked about {first} and {second} this month.',
+            f'Members agreed to look at the {first} again in the spring.'])
+    return pdf
+
+
+def scan():
+    """Pages scanned and then printed inside margins, with no text layer."""
+    pdf = Pdf()
+    for number in range(1, 3):
+        picture, draw = _canvas(720, 1080)
+        draw.text((40, 40), f'Ledger sheet {number}', fill='black', font=_font(36))
+        for row, line in enumerate(PROSE * 3):
+            draw.text((40, 130 + row * 44), line, fill='black', font=_font(19))
+        pdf.image(pdf.page(), 36, 54, 360, picture)
+    return pdf
+
+
+DOCUMENTS = {'figures': figures, 'links': links, 'urls': urls, 'numbers': numbers,
+             'letterhead': letterhead, 'scan': scan}
 
 
 if __name__ == '__main__':

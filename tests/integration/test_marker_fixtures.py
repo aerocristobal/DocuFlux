@@ -76,3 +76,13 @@ def test_an_address_keeps_its_digits_plain():
 @pytest.mark.parametrize('name', ['figures', 'links', 'urls'])
 def test_no_image_link_is_left_without_a_file(name):
     assert ']()' not in markdown(name)
+
+
+def test_a_header_logo_is_not_repeated_on_every_page():
+    assert markdown('letterhead').count('![](') <= 1
+
+
+def test_a_scan_with_margins_is_not_added_as_a_picture():
+    text = markdown('scan')
+    assert 'Ledger sheet' in text
+    assert '![](' not in text

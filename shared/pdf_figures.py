@@ -7,11 +7,19 @@ records where its raster images are, which shows when a figure was lost.
 
 from __future__ import annotations
 
+import hashlib
+from collections import Counter
+
 # Points. Smaller images are icons, bullets and rules.
 MIN_WIDTH = 72
 MIN_HEIGHT = 36
 # An image covering this much of its page is a scan or a background.
 MAX_PAGE_SHARE = 0.85
+# On a page with no text, a smaller one is still a scan, printed inside margins.
+MAX_SHARE_WITHOUT_TEXT = 0.5
+# The same image in the same place on this many pages is a logo, a banner or a
+# watermark.
+REPEATED_ON_PAGES = 3
 # An image with more words than this drawn over it is a background to text.
 MAX_WORDS_OVER = 3
 # Images closer than this are strips of one picture.
@@ -26,22 +34,41 @@ def figure_rects(path, page_indexes):
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
 
+    def images_of(page):
+        return page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=1)
+
+    def placed(page, image):
+        """What the image is and where on its page, to the nearest point."""
+        left, _, _, top = page.get_bbox()
+        l, b, r, t = image.get_bounds()
+        data = hashlib.sha1(bytes(image.get_data(decode_simple=False))).digest()
+        return data, round(l - left), round(top - t), round(r - l), round(t - b)
+
     found = {}
     pdf = pdfium.PdfDocument(path)
     try:
+        # Counted over the whole PDF, not only the batch of pages asked for.
+        pages_with = Counter()
+        for index in range(len(pdf)):
+            page = pdf[index]
+            pages_with.update({placed(page, image) for image in images_of(page)})
         for index in page_indexes:
             page = pdf[index]
             if page.get_rotation():
                 continue
             left, bottom, right, top = page.get_bbox()
-            images = page.get_objects(filter=[pdfium_c.FPDF_PAGEOBJ_IMAGE], max_depth=1)
+            images = [image for image in images_of(page)
+                      if pages_with[placed(page, image)] < REPEATED_ON_PAGES]
             text = page.get_textpage()
+            largest = MAX_PAGE_SHARE
+            if len(text.get_text_range().split()) <= MAX_WORDS_OVER:
+                largest = MAX_SHARE_WITHOUT_TEXT
             rects = []
             for l, b, r, t in _join([image.get_bounds() for image in images]):
                 l, b, r, t = max(l, left), max(b, bottom), min(r, right), min(t, top)
                 if r - l < MIN_WIDTH or t - b < MIN_HEIGHT:
                     continue
-                if (r - l) * (t - b) > MAX_PAGE_SHARE * (right - left) * (top - bottom):
+                if (r - l) * (t - b) > largest * (right - left) * (top - bottom):
                     continue
                 if len(text.get_text_bounded(l + 2, b + 2, r - 2, t - 2).split()) > MAX_WORDS_OVER:
                     continue

@@ -55,7 +55,8 @@ def renderer(monkeypatch):
     settings = types.ModuleType('marker.settings')
     settings.settings = SimpleNamespace(OUTPUT_IMAGE_FORMAT='JPEG')
     schema = types.ModuleType('marker.schema')
-    schema.BlockTypes = SimpleNamespace(Picture='Picture')
+    schema.BlockTypes = SimpleNamespace(
+        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter')
     polygon = types.ModuleType('marker.schema.polygon')
     polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
     registry = types.ModuleType('marker.schema.registry')
@@ -221,6 +222,7 @@ def test_raised_characters_in_an_address_are_not_superscripts(renderer, html, pl
     "<p>at http://example.org/.<a href='#page-2-0'><sup>8</sup></a></p>",
     '<p>http://example.org/find?q=1<sup>2</sup></p>',
     "<p><a href='http://example.org/a=1'>Total</a>: x=<sup>1</sup></p>",
+    '<p>See www.example.org<sup>1</sup><sup>2</sup> for both.</p>',
 ])
 def test_real_superscripts_stay(renderer, html):
     figures = sys.modules['tasks.marker_renderer'].FigureRenderer()

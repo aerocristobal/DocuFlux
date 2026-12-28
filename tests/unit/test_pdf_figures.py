@@ -9,14 +9,15 @@ import pytest
 from pdf_figures import figure_rects, share_inside
 
 
-def _pdf(path, images, text=()):
-    """A one-page 600x800 PDF. images: (x, y, width, height) from the bottom left."""
+def _pdf(path, images, text=(), pages=1, taller=0):
+    """A 600x800 PDF, its pages alike. images: (x, y, width, height) from the bottom left."""
     draw = [f'q {w} 0 0 {h} {x} {y} cm /Im Do Q' for x, y, w, h in images]
     draw += [f'BT /F1 12 Tf {x} {y} Td ({words}) Tj ET' for x, y, words in text]
     stream = '\n'.join(draw)
     objects = [
         '<</Type/Catalog/Pages 2 0 R>>',
-        '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+        f'<</Type/Pages/Kids[{" ".join(["3 0 R", *(f"{7 + i} 0 R" for i in range(pages - 1))])}]'
+        f'/Count {pages}>>',
         '<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Contents 4 0 R'
         '/Resources<</Font<</F1 6 0 R>>/XObject<</Im 5 0 R>>>>>>',
         f'<</Length {len(stream)}>>stream\n{stream}\nendstream',
@@ -24,6 +25,8 @@ def _pdf(path, images, text=()):
         '/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\n80>\nendstream',
         '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
     ]
+    # A taller page puts the same drawing further from its top.
+    objects += [objects[2].replace('600 800', f'600 {800 + taller * i}') for i in range(1, pages)]
     pdf, offsets = '%PDF-1.4\n', []
     for number, body in enumerate(objects, 1):
         offsets.append(len(pdf))
@@ -55,6 +58,29 @@ def test_strips_of_one_picture_are_joined(tmp_path):
 ])
 def test_images_that_are_not_figures_are_ignored(tmp_path, images, text):
     assert figure_rects(_pdf(tmp_path / 'a.pdf', images, text), [0]) == {}
+
+
+@pytest.mark.parametrize('pages, kept', [(2, True), (3, False)])
+def test_an_image_repeated_over_many_pages_is_decoration(tmp_path, pages, kept):
+    path = _pdf(tmp_path / 'a.pdf', [(50, 720, 108, 43)], pages=pages)
+
+    assert bool(figure_rects(path, [0])) is kept
+
+
+def test_a_figure_repeated_in_different_places_is_still_a_figure(tmp_path):
+    path = _pdf(tmp_path / 'a.pdf', [(100, 500, 300, 200)], pages=4, taller=100)
+
+    assert figure_rects(path, [0]) == {0: [(100, 100, 400, 300)]}
+
+
+@pytest.mark.parametrize('text, kept', [
+    ([], False),                                             # a scan inside margins
+    ([(60, 40, 'A page of the report with a chart above')], True),
+])
+def test_a_large_image_on_a_page_without_text_is_a_scan(tmp_path, text, kept):
+    path = _pdf(tmp_path / 'a.pdf', [(36, 72, 528, 656)], text)
+
+    assert bool(figure_rects(path, [0])) is kept
 
 
 def test_share_inside():
@@ -93,7 +119,8 @@ def restore(monkeypatch):
         'marker.renderers.markdown': {'MarkdownRenderer': type('MarkdownRenderer', (), {
             'image_blocks': ('Picture',), '__call__': lambda self, document: 'rendered'})},
         'marker.settings': {'settings': None},
-        'marker.schema': {'BlockTypes': SimpleNamespace(Picture='Picture')},
+        'marker.schema': {'BlockTypes': SimpleNamespace(
+            Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter')},
         'marker.schema.polygon': {'PolygonBox': SimpleNamespace(
             from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))},
         'marker.schema.registry': {'get_block_class': lambda kind: kind},
@@ -143,6 +170,13 @@ def test_a_figure_marker_kept_is_not_added_again(restore):
     page = Page(block('figure', 'Picture', (105, 105, 395, 295)))
 
     assert restore(page, [FIGURE]) == ['Picture']
+
+
+@pytest.mark.parametrize('kind', ['PageHeader', 'PageFooter'])
+def test_an_image_in_a_header_or_footer_is_not_added(restore, kind):
+    page = Page(block('edge', kind, (100, 100, 400, 300)))
+
+    assert restore(page, [FIGURE]) == [kind]
 
 
 def test_a_failed_check_leaves_the_conversion_alone(restore, monkeypatch):
