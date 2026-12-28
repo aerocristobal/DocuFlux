@@ -51,6 +51,7 @@ IMPORT_TO_DIST = {
     'markupsafe': 'markupsafe',
     'marker': 'marker-pdf',
     'pdf2image': 'pdf2image',
+    'pdftext': 'pdftext',
     'prometheus_client': 'prometheus-client',
     'prometheus_flask_exporter': 'prometheus-flask-exporter',
     'pydantic': 'pydantic',
@@ -67,6 +68,7 @@ IMPORT_TO_DIST = {
 # Distributions that arrive transitively, so declaring the parent is sufficient.
 SATISFIED_BY = {
     'Pillow': {'marker-pdf'},
+    'pdftext': {'marker-pdf'},
     'pypdfium2': {'marker-pdf'},
     'torch': {'marker-pdf'},
     'werkzeug': {'flask'},
@@ -78,7 +80,7 @@ SATISFIED_BY = {
 # Marker and everything it drags in are deliberately absent from the CPU image
 # (see the note in worker/requirements-false.txt). Excuse them only when the variant
 # genuinely ships no Marker.
-MARKER_STACK = {'marker-pdf', 'torch', 'pypdfium2', 'Pillow', 'pdfplumber'}
+MARKER_STACK = {'marker-pdf', 'torch', 'pypdfium2', 'Pillow', 'pdfplumber', 'pdftext'}
 
 # Python import name -> the apt package providing the binary it shells out to.
 BINARY_PACKAGES = {

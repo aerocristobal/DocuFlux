@@ -15,7 +15,7 @@ from werkzeug.utils import secure_filename
 
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
-from batch_join import join_parts, relevel_headings
+from batch_join import join_parts, relevel_headings, unlink_dangling
 from conversion_check import analyse, correct_table_numbers, read_pages, track
 from docx_tables import repair_table_grids
 from outline import apply_outline
@@ -183,7 +183,13 @@ def _finish_from_pdf(job_id, input_path, output_path, text, options):
         text = _recover_table_text(job_id, input_path, output_path, text)
         text, check = _check_numbers(job_id, input_path, output_path, text)
     _pkg.update_job_metadata(job_id, {'number_check': check})
-    return _apply_bookmarks(job_id, input_path, output_path, text)
+    text = _apply_bookmarks(job_id, input_path, output_path, text)
+    text, unlinked = unlink_dangling(text)
+    if unlinked:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        logging.info(f"Unlinked {unlinked} internal links of job {job_id} that had no anchor")
+    return text
 
 
 # One line per checked conversion, kept after the job's own files are removed.
@@ -361,7 +367,8 @@ def _run_marker(input_path, options):
     config['pdftext_workers'] = 1
     if _pkg.app_settings.marker_mode:
         config['mode'] = _pkg.app_settings.marker_mode
-    converter = PdfConverter(artifact_dict=artifacts, config=config)
+    converter = PdfConverter(artifact_dict=artifacts, config=config,
+                             renderer='tasks.marker_renderer.FigureRenderer')
     logging.info(f"Running Marker conversion on {input_path}")
     try:
         rendered = converter(input_path)

@@ -94,3 +94,15 @@ def test_conversion_rebuilds_tables_unless_the_text_layer_is_distrusted(tmp_path
 
     assert ('Better forecasting' in text) is rebuilt
     assert out.read_text() == text
+
+
+def test_conversion_leaves_no_internal_link_without_its_anchor(tmp_path):
+    from tasks import conversion
+    out = tmp_path / 'doc.md'
+    text = '<span id="page-0-0"></span>See [here](#page-0-0) and [there](#page-4-0).\n'
+
+    with patch.object(conversion._pkg, 'update_job_metadata'):
+        result = conversion._finish_from_pdf('job', 'missing.pdf', str(out), text, {})
+
+    assert result == '<span id="page-0-0"></span>See [here](#page-0-0) and there.\n'
+    assert out.read_text() == result
