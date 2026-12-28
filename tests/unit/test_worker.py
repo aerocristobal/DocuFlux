@@ -87,6 +87,28 @@ def sample_job_id():
 
 class TestConvertDocument:
 
+    @pytest.mark.parametrize('repaired', [True, False])
+    @patch('tasks.redis_client')
+    @patch('tasks.socketio')
+    @patch('subprocess.run')
+    @patch('os.makedirs')
+    @patch('os.path.getsize', return_value=1234)
+    @patch('os.path.exists', return_value=True)
+    def test_docx_input_goes_through_table_repair(self, mock_exists, mock_getsize, mock_makedirs,
+                                                  mock_run, mock_socketio, mock_redis, repaired,
+                                                  sample_job_id):
+        """Pandoc reads the repaired copy when there is one, else the upload."""
+        mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        mock_redis.hgetall = MagicMock(return_value={})
+
+        with patch('tasks.conversion.repair_table_grids', return_value=repaired) as repair:
+            tasks.convert_document(sample_job_id, 'test.docx', 'test.html', 'docx', 'html')
+
+        upload, copy = repair.call_args[0]
+        args = mock_run.call_args[0][0]
+        assert (copy if repaired else upload) in args
+        assert (upload if repaired else copy) not in args
+
     @patch('tasks.redis_client')
     @patch('tasks.socketio')
     @patch('subprocess.run')
