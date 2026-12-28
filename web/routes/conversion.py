@@ -886,10 +886,15 @@ def api_v1_status(job_id):
                 try:
                     meta_bytes = _app_mod.storage.read_file(job_id, 'metadata.json', folder='output')
                     marker_meta = json.loads(meta_bytes)
+                    # Marker reports blocks per page, not totals.
+                    page_stats = marker_meta.get('page_stats', [])
                     response['metadata'] = {
-                        'pages': marker_meta.get('pages', 0),
-                        'images_extracted': len(marker_meta.get('images', [])),
-                        'tables_detected': marker_meta.get('table_count', 0)
+                        'pages': len(page_stats),
+                        'images_extracted': sum(f.startswith('images/') for f in all_files),
+                        'tables_detected': sum(
+                            count for page in page_stats
+                            for block_type, count in page.get('block_counts', [])
+                            if block_type == 'Table')
                     }
                 except Exception as e:
                     logging.error(f"Error reading Marker metadata for job {job_id}: {e}")
