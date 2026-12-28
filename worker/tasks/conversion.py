@@ -359,7 +359,8 @@ def _run_marker(input_path, options):
     config['pdftext_workers'] = 1
     if _pkg.app_settings.marker_mode:
         config['mode'] = _pkg.app_settings.marker_mode
-    converter = PdfConverter(artifact_dict=artifacts, config=config)
+    converter = PdfConverter(artifact_dict=artifacts, config=config,
+                             renderer='tasks.marker_renderer.FigureRenderer')
     logging.info(f"Running Marker conversion on {input_path}")
     try:
         rendered = converter(input_path)

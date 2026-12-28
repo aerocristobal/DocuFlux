@@ -34,6 +34,14 @@ def renderer(monkeypatch):
     markdown.MarkdownRenderer = MarkdownRenderer
     settings = types.ModuleType('marker.settings')
     settings.settings = SimpleNamespace(OUTPUT_IMAGE_FORMAT='JPEG')
+    schema = types.ModuleType('marker.schema')
+    schema.BlockTypes = SimpleNamespace(Picture='Picture')
+    polygon = types.ModuleType('marker.schema.polygon')
+    polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
+    registry = types.ModuleType('marker.schema.registry')
+    registry.get_block_class = lambda kind: kind
+    for module in (schema, polygon, registry):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setitem(sys.modules, 'marker.renderers.markdown', markdown)
     monkeypatch.setitem(sys.modules, 'marker.settings', settings)
     monkeypatch.delitem(sys.modules, 'tasks.marker_renderer', raising=False)
