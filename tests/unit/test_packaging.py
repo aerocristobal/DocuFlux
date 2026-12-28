@@ -539,3 +539,17 @@ def test_build_script_is_executable_and_builds_from_the_repo_root():
     script = REPO_ROOT / 'scripts' / 'build.sh'
     assert os.access(script, os.X_OK)
     assert re.search(r'--file worker/Dockerfile \\\n\s+\.\n', script.read_text(encoding='utf-8'))
+
+
+@pytest.mark.parametrize('dockerfile', ['web/Dockerfile', 'worker/Dockerfile'])
+def test_appuser_keeps_uid_and_gid_999(dockerfile):
+    """Volumes and ./data files outlive the images that wrote them.
+
+    Left to the base image, the worker's appuser moved from 999 to 994 on
+    Ubuntu 26.04: beat could not open its schedule in the old volume, and the
+    worker and web containers no longer owned the same files.
+    """
+    text = (REPO_ROOT / dockerfile).read_text()
+
+    assert re.search(r'groupadd -r -g 999 appuser\b', text)
+    assert re.search(r'useradd -r -u 999 -g appuser appuser\b', text)

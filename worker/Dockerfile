@@ -177,10 +177,14 @@ RUN chmod +x entrypoint.sh
 # Create cache directory for Hugging Face models before switching to appuser
 # Create home directory for appuser to prevent permission errors
 # Create static directory for Marker fonts
+# appuser is 999:999 whatever the base image has taken: volumes and ./data files
+# keep their owner across upgrades, and the web image writes the same files.
+# Ubuntu 26.04 gives group 999 to systemd-journal, which is moved out of the way.
 RUN mkdir -p /app/.cache/huggingface && \
     mkdir -p /home/appuser && \
     mkdir -p /opt/venv/lib/python3.15/site-packages/static && \
-    groupadd -r appuser && useradd -r -g appuser appuser && \
+    if getent group 999 >/dev/null; then groupmod -g 990 "$(getent group 999 | cut -d: -f1)"; fi && \
+    groupadd -r -g 999 appuser && useradd -r -u 999 -g appuser appuser && \
     chown -R appuser:appuser /app /home/appuser /opt/venv/lib/python3.15/site-packages/static
 
 # Set HOME to /app to avoid permission issues with /home/appuser

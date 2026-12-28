@@ -18,7 +18,7 @@ COPY shared/ .
 COPY web/ web/
 
 # Epic 21.8: Create non-root user for security
-RUN groupadd -r appuser && useradd -r -g appuser appuser && \
+RUN groupadd -r -g 999 appuser && useradd -r -u 999 -g appuser appuser && \
     chown -R appuser:appuser /app
 USER appuser
 
