@@ -13,7 +13,22 @@ from marker.settings import settings
 _IMG = re.compile(r'<img\b[^>]*>')
 _IMG_WITH_SOURCE = re.compile(r'<img\b[^>]*\bsrc=["\'][^"\']')
 _TAG = re.compile(r'<[^>]+>')
-_IMG_WITHOUT_SOURCE = re.compile(r'<img\b(?![^>]*\bsrc=["\'][^"\'])[^>]*>')
+_SOURCELESS = r'<img\b(?![^>]*\bsrc=["\'][^"\'])[^>]*>'
+# How the model opens a description. Any other paragraph may be the document's own
+# text, and a description left in does less harm than text left out.
+_DESCRIPTION = (r'(?:The|This|An?)\s+(?:[\w-]+\s+){0,2}?'
+                r'(?:image|picture|photo|photograph|screenshot|screen|page|figure|diagram|'
+                r'illustration|drawing|chart|graph|form|icon|logo)\s+'
+                r'(?:shows?|displays?|contains?|depicts?|illustrates?|features?|presents?|includes?)\b')
+# A block that starts with a bare <img> is a picture the OCR model described, such
+# as one it read as a form. The paragraph after it may be more of the description.
+_DESCRIBED_PICTURE = re.compile(
+    r'^((?:\s*<content-ref\b[^>]*></content-ref>)*)'
+    rf'(?:\s*(?:<p\b[^>]*>\s*{_SOURCELESS}\s*</p>|{_SOURCELESS})'
+    rf'(?:\s*<p\b[^>]*>\s*{_DESCRIPTION}.*?</p>)?)+',
+    re.DOTALL)
+# Tables stay HTML in the Markdown, so an <img> in a cell never becomes a link.
+_TABLE_OR_IMG_WITHOUT_SOURCE = re.compile(rf'(<table\b.*?</table>)|{_SOURCELESS}', re.DOTALL)
 # Above this share of a figure inside picture blocks, it has been kept already.
 _KEPT_SHARE = 0.5
 
@@ -23,9 +38,10 @@ def _is_empty_picture(html):
 
 
 class CaptureRenderer(MarkdownRenderer):
-    """Keeps blocks the OCR model could not read, such as a table with icons in it.
+    """Keeps blocks the OCR model saw as pictures, such as a table with icons in it.
 
-    The model answers those with a bare <img/>, which would leave nothing in the document.
+    The model answers those with a bare <img/>, perhaps with a description, which
+    would leave an image link without a file.
     """
 
     def extract_html(self, document, document_output, level=0):
@@ -38,15 +54,20 @@ class CaptureRenderer(MarkdownRenderer):
         for child in output.children or []:
             if child.id.block_type in self.image_blocks:
                 continue  # saved whole already
-            if _is_empty_picture(child.html or ''):
+            html = child.html or ''
+            described = _DESCRIBED_PICTURE.match(html)
+            if described or _is_empty_picture(html):
                 name = f"{child.id.to_path()}.{settings.OUTPUT_IMAGE_FORMAT.lower()}"
                 rescued[name] = self.extract_image(document, child.id)
-                child.html = f"<p><img src='{name}'></p>"
+                refs, rest = (described[1], html[described.end():]) if described else ('', '')
+                child.html = f"{refs}<p><img src='{name}'></p>{rest}"
             else:
                 self._rescue(document, child, rescued)
+            if child.html:
+                child.html = _TABLE_OR_IMG_WITHOUT_SOURCE.sub(lambda m: m[1] or '', child.html)
 
 
-class FigureRenderer(MarkdownRenderer):
+class FigureRenderer(CaptureRenderer):
     """Adds back a PDF's pictures that no picture block holds.
 
     What Marker made of the region, such as a table, stays after the picture.
@@ -75,7 +96,8 @@ class FigureRenderer(MarkdownRenderer):
         for block in inside:
             # The model's description of a picture that is now there to be seen.
             if getattr(block, 'html', None):
-                block.html = _IMG_WITHOUT_SOURCE.sub('', block.html)
+                html = _DESCRIBED_PICTURE.sub(r'\1', block.html)
+                block.html = re.sub(_SOURCELESS, '', html)
         at = self._position(document, page, rect, {block.id for block in inside})
         polygon = PolygonBox.from_bbox(list(rect))
         picture = page.add_block(get_block_class(BlockTypes.Picture), polygon)

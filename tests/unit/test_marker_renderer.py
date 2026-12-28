@@ -75,3 +75,64 @@ def test_figures_already_saved_whole_are_left_alone(renderer):
     _, images = renderer.extract_html(None, root)
     assert inner.html == '<img/>'
     assert list(images) == ['figure.jpeg']
+
+
+# The shape of what the OCR model answers when it reads a picture as a form.
+DESCRIBED = ('<img alt="A sign-up form."/>\n'
+             '<p>The screenshot displays a sign-up form.</p>')
+
+
+@pytest.mark.parametrize('html, kept', [
+    (DESCRIBED, ''),
+    ('<p><img alt="A sign-up form."/></p><p>The screenshot displays a sign-up form.</p>', ''),
+    (DESCRIBED + '\n<ul><li>Post</li></ul>', '\n<ul><li>Post</li></ul>'),
+])
+def test_a_described_picture_becomes_the_picture(renderer, html, kept):
+    form = block('form', 'Form', html)
+    _, images = renderer.extract_html(None, block('doc', 'Document', children=[form]))
+    assert form.html == "<p><img src='form.jpeg'></p>" + kept
+    assert images['form.jpeg'] == 'crop of form'
+
+
+@pytest.mark.parametrize('text', [
+    'Turn off the power before you open the case.', 'The page after this one lists the parts.'])
+def test_text_that_does_not_describe_the_picture_is_kept(renderer, text):
+    form = block('form', 'Form', f'<img alt="A bell icon."/><p>{text}</p>')
+    renderer.extract_html(None, block('doc', 'Document', children=[form]))
+    assert form.html == f"<p><img src='form.jpeg'></p><p>{text}</p>"
+
+
+@pytest.mark.parametrize('text', [  # as the model wrote them for two real books
+    'The page contains the text "Keeping you informed" and a list of selected services.',
+    "The screenshot displays the 'Create Issue' full form for a create issue."])
+def test_real_descriptions_are_recognised(renderer, text):
+    form = block('form', 'Form', f'<img alt="A form."/>\n<p>{text}</p>')
+    renderer.extract_html(None, block('doc', 'Document', children=[form]))
+    assert form.html == "<p><img src='form.jpeg'></p>"
+
+
+def test_a_described_picture_keeps_the_anchor_before_it(renderer):
+    anchor = "<content-ref src='/page/0/Reference/1'></content-ref>"
+    form = block('form', 'Form', anchor + DESCRIBED)
+    renderer.extract_html(None, block('doc', 'Document', children=[form]))
+    assert form.html == anchor + "<p><img src='form.jpeg'></p>"
+
+
+def test_a_picture_without_a_file_is_taken_out_of_a_sentence(renderer):
+    text = block('text', 'Text', '<p>Press <img alt="a gear"/> to begin.</p>')
+    _, images = renderer.extract_html(None, block('doc', 'Document', children=[text]))
+    assert text.html == '<p>Press  to begin.</p>'
+    assert list(images) == ['figure.jpeg']
+
+
+def test_the_description_goes_when_the_figure_is_restored(renderer):
+    form = block('form', 'Form', DESCRIBED + '<p>Post</p>')
+    form.polygon = SimpleNamespace(bbox=[0, 0, 10, 10])
+    page = SimpleNamespace(
+        structure=[], contained_blocks=lambda document: [form],
+        structure_blocks=lambda document: [],
+        add_block=lambda kind, polygon: SimpleNamespace(id='picture'))
+    figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
+    figures._add_picture(None, page, (0, 0, 10, 10))
+    assert form.html == '<p>Post</p>'
+    assert page.structure == ['picture']
