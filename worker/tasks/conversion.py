@@ -5,6 +5,7 @@ Conversion tasks: Pandoc, Marker AI, Marker+SLM, and Hybrid.
 import os
 import re
 import subprocess
+import tempfile
 import time
 import logging
 import json
@@ -16,6 +17,7 @@ import tasks as _pkg
 from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings
 from conversion_check import analyse, correct_table_numbers, read_pages, track
+from docx_tables import repair_table_grids
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
@@ -604,10 +606,16 @@ def convert_document(job_id, input_filename, output_filename, from_format, to_fo
         _pkg.storage.makedirs(safe_job_id, folder='output')
         _pkg.update_job_metadata(job_id, {'progress': '20', 'stage': 'Converting document'})
 
-        cmd = build_pandoc_cmd(from_format, to_format, input_path, output_path, pandoc_options)
-
         try:
-            process = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=500)
+            with tempfile.TemporaryDirectory() as scratch:
+                source_path = input_path
+                if from_format == 'docx':
+                    # The upload itself is left as the user sent it.
+                    repaired_path = os.path.join(scratch, safe_input_filename)
+                    if repair_table_grids(input_path, repaired_path):
+                        source_path = repaired_path
+                cmd = build_pandoc_cmd(from_format, to_format, source_path, output_path, pandoc_options)
+                process = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=500)
             logging.info(f"Conversion successful: {output_path}")
 
             # Story 3.1: Pandoc can exit 0 yet write an empty / near-empty file

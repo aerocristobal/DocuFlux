@@ -6,11 +6,15 @@
 # Build argument to control GPU vs CPU build
 ARG BUILD_GPU=true
 
+# uv supplies the Python interpreter: Ubuntu 26.04 ships 3.14, and the web image and CI
+# run 3.15.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
 # Stage 1: Base image selection (GPU with CUDA or CPU-only Ubuntu)
-FROM nvcr.io/nvidia/cuda:12.2.2-cudnn8-devel-ubuntu22.04@sha256:217134b60289ced62b47463be32584329baf35cb55a9ccda6626b91bd59803be AS base-true
-FROM ubuntu:22.04 AS base-false
+FROM nvcr.io/nvidia/cuda:13.3.1-cudnn-devel-ubuntu26.04@sha256:ac4f1f98a10e63a6c6fec134f6e234205f92498f794a49ea674fad3192f54a37 AS base-true
+FROM ubuntu:26.04 AS base-false
 # Apple Silicon: no GPU inside the container; the model server runs on the host.
-FROM ubuntu:22.04 AS base-metal
+FROM ubuntu:26.04 AS base-metal
 
 # Select base based on BUILD_GPU argument
 FROM base-${BUILD_GPU} AS base
@@ -24,7 +28,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # 'eng' is always available via the base tesseract-ocr package.
 ARG TESSERACT_LANGS="eng"
 
-# Install system dependencies: Pandoc, LaTeX (with XeLaTeX), Python, Git-LFS,
+# Install system dependencies: Pandoc, LaTeX (with XeLaTeX), a C toolchain, Git-LFS,
 # Tesseract OCR engine, and OpenCV dependencies.
 # poppler-utils provides pdftoppm/pdftocairo, which pdf2image shells out to from
 # worker/tasks/conversion.py (convert_from_path). Without it the engine=ocr path fails
@@ -41,18 +45,24 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     texlive-lang-chinese \
     fonts-noto-cjk \
     fonts-noto-cjk-extra \
-    python3 \
-    python3-pip \
+    build-essential \
+    libjpeg-dev \
+    zlib1g-dev \
+    libfreetype-dev \
+    liblcms2-dev \
+    libopenjp2-7-dev \
+    libraqm-dev \
+    libtiff-dev \
+    libwebp-dev \
     git \
     git-lfs \
     curl \
     libgl1 \
-    libglib2.0-0 \
+    libglib2.0-0t64 \
     tesseract-ocr \
     poppler-utils \
     ninja-build \
     && git lfs install \
-    && ln -s /usr/bin/python3 /usr/bin/python \
     && fc-cache -fv
 
 # Story 2.1a: Install the configured Tesseract language packs. Done in its own
@@ -69,6 +79,16 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     if [ -n "$pkgs" ]; then apt-get update && apt-get install -y $pkgs; fi; \
     tesseract --version; \
     tesseract --list-langs
+
+# Python 3.15 in a virtual environment. It comes first on PATH, so `python`,
+# `python3`, `pip3` and `celery` all resolve to it. Pillow<11 (pinned by
+# marker-pdf) has no 3.15 wheel and compiles against the image libraries above.
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+ENV VIRTUAL_ENV=/opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+COPY --from=uv /uv /usr/local/bin/uv
+RUN uv python install 3.15.3 \
+    && uv venv --seed --python 3.15.3 "$VIRTUAL_ENV"
 
 WORKDIR /app
 
@@ -87,7 +107,7 @@ ENV HF_DATASETS_CACHE=/app/.cache/huggingface/datasets
 
 # Copy appropriate requirements file based on build mode
 COPY worker/requirements-${BUILD_GPU}.txt requirements-build.txt
-RUN --mount=type=cache,target=/root/.cache/pip \
+RUN --mount=type=cache,id=pip-worker-cpython315-ubuntu2604,target=/root/.cache/pip \
     pip3 install --upgrade pip setuptools
 # llama-cpp-python publishes no wheel on PyPI, so a plain install compiles llama.cpp from
 # source. The CPU build takes its wheel from upstream's CPU index instead, which turns
@@ -106,9 +126,14 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # acceleration for the SLM. Its CUDA wheel variant has to match this image's CUDA version,
 # which is a separate change that needs a real GPU image build to verify.
 #
+# Source builds need the multiarch include directory named: the uv interpreter does not add
+# it, and Pillow would then miss Ubuntu's tiff.h. -Wno-incompatible-pointer-types is for
+# Pillow 10.4.0, which GCC 14 and newer otherwise reject.
+#
 # The metal build takes torch from PyTorch's CPU index first, because PyPI's Linux
 # wheels (arm64 included) pull in the multi-gigabyte CUDA toolkit.
-RUN --mount=type=cache,target=/root/.cache/pip \
+RUN --mount=type=cache,id=pip-worker-cpython315-ubuntu2604,target=/root/.cache/pip \
+    export CFLAGS="-I/usr/include/$(gcc -print-multiarch) -Wno-incompatible-pointer-types"; \
     if [ "$BUILD_GPU" = "false" ]; then \
         pip3 install --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu \
             llama-cpp-python; \
@@ -120,6 +145,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         pip3 install --extra-index-url https://download.pytorch.org/whl/cu118 \
             -r requirements-build.txt; \
     fi
+
+# Pillow compiled from source silently drops any format whose headers are missing.
+RUN python -c "from PIL import features; missing = [f for f in ('jpg', 'zlib', 'freetype2', 'littlecms2', 'jpg_2000', 'libtiff', 'webp', 'raqm') if not features.check(f)]; assert not missing, missing"
 
 # Copy shared root-level modules first, then worker code
 COPY config.py .
@@ -151,9 +179,9 @@ RUN chmod +x entrypoint.sh
 # Create static directory for Marker fonts
 RUN mkdir -p /app/.cache/huggingface && \
     mkdir -p /home/appuser && \
-    mkdir -p /usr/local/lib/python3.10/dist-packages/static && \
+    mkdir -p /opt/venv/lib/python3.15/site-packages/static && \
     groupadd -r appuser && useradd -r -g appuser appuser && \
-    chown -R appuser:appuser /app /home/appuser /usr/local/lib/python3.10/dist-packages/static
+    chown -R appuser:appuser /app /home/appuser /opt/venv/lib/python3.15/site-packages/static
 
 # Set HOME to /app to avoid permission issues with /home/appuser
 ENV HOME=/app

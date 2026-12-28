@@ -6,6 +6,7 @@ The schema includes 'flag' keys needed by the worker; the web validator
 simply ignores them.
 """
 
+import os
 import re
 
 _SHELL_METACHAR_RE = re.compile(r'[;&|$`\\<>(){}\n\r]')
@@ -27,6 +28,9 @@ PANDOC_OPTIONS_SCHEMA = {
     'variables': {'type': 'dict', 'flag': '--variable', 'allowed_keys': ['mainfont', 'CJKmainfont', 'monofont', 'fontsize', 'geometry', 'linestretch', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'papersize', 'documentclass']},
     'metadata': {'type': 'dict', 'flag': '--metadata', 'allowed_keys': ['title', 'author', 'date', 'lang', 'subject', 'description']},
 }
+
+# Always added for PPTX output: the slide breaks Pandoc 2.9 made around tables and pictures.
+PPTX_ARGS = ['--lua-filter=' + os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pptx_slide_breaks.lua')]
 
 PDF_DEFAULTS = {
     'pdf_engine': 'xelatex',
@@ -127,5 +131,8 @@ def build_pandoc_cmd(from_format, to_format, input_path, output_path, pandoc_opt
         elif schema['type'] == 'dict':
             for dk, dv in val.items():
                 cmd.extend([schema['flag'], f'{dk}={dv}'])
+
+    if to_format == 'pptx':
+        cmd.extend(PPTX_ARGS)
 
     return cmd
