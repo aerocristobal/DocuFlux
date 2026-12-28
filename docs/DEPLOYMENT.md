@@ -107,6 +107,58 @@ Set `OMLX_API_KEY` and place an MLX build of `surya-ocr-2` in a folder named `su
 
 > **oMLX 0.8.9 does not pass the test page.** Its transformers version decodes this model's accented characters incorrectly, and some pages come back empty. Until an oMLX update fixes this, `auto` uses llama.cpp and `omlx` stops with an error.
 
+## Upgrading
+
+### Breaking upgrade: Ubuntu 26.04 and Python 3.15 workers
+
+The worker images moved from Ubuntu 22.04 to 26.04. Plan this upgrade; do not
+just restart into it.
+
+**What changes**
+
+| Change | Effect |
+|---|---|
+| GPU base image is CUDA 13.3 | A GPU host needs a driver that supports CUDA 13.3 or higher. Check the "CUDA Version" that `nvidia-smi` reports **before** upgrading |
+| Python 3.15, `torch` 2.16.0 | All images must be rebuilt; anything added on top of the old images needs rebuilding too |
+| Pandoc 3.7 (was 2.9) | Most text outputs differ in formatting. GFM inline math is written as ``$`…`$`` |
+| `appuser` is fixed at UID and GID 999 | No action if you upgrade from a 22.04 install. See below if you ran an earlier 26.04 build |
+
+**Migration**
+
+1. Let running jobs finish.
+2. Get the new code: `git pull`.
+3. Stop the stack: `docker compose stop`. Use the same `-f` files (and `-p` name)
+   in every command here as you use to run the stack.
+4. Rebuild all images: `docker compose build`.
+5. Only if you ran an earlier 26.04 build, restore file ownership (next section).
+6. Start: `docker compose up -d` (on a Mac, `./scripts/run-mac.sh`).
+7. Check that every service is healthy with `docker compose ps`, then convert a
+   test file.
+
+**Rolling back:** check out the previous release and rebuild. 22.04 images also
+use UID 999, so no ownership change is needed.
+
+### If you ran an earlier 26.04 build
+
+26.04 worker images built before UID 999 was fixed ran as UID 994. The symptom
+on an upgraded install was `beat` restarting with `PermissionError` on
+`celerybeat-schedule`. Files and volumes written by those images, or changed to
+suit them, belong to 994 and must be given back, after step 4 and before step 6.
+The services drop Linux capabilities, hence the `--cap-add` flags:
+
+```bash
+# beat's schedule volume and ./data
+docker compose run --rm --no-deps --user 0 --cap-add CHOWN --cap-add DAC_READ_SEARCH \
+  --entrypoint chown beat -R 999:999 /app/celerybeat /app/data
+
+# Apple Silicon only: the model cache volume
+docker compose -f docker-compose.yml -f docker-compose.mac.yml run --rm --no-deps --user 0 \
+  --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown worker -R 999:999 /app/.cache
+```
+
+Kubernetes: `deploy/k8s` sets `runAsUser` for the web and worker pods, which
+overrides the image's UID, so no ownership change is needed there.
+
 ## Security Considerations
 - **Network**: The service listens on port `5000` by default. It is recommended to put this behind a reverse proxy (Nginx/Caddy) with SSL termination. The `docker-compose.cloudflare.yml` tunnel overlay was removed; if you use Cloudflare Tunnel, run `cloudflared` yourself (see `deploy/cloudflare/` and the deprecated [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md)). Set `SESSION_COOKIE_SECURE=true` and `BEHIND_PROXY=true` behind HTTPS.
 - **Redis transport**: Redis is on the internal Docker network only, password-protected, plaintext by default. For TLS use the opt-in `docker-compose.tls.yml` overlay (see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)); note it currently covers `web`, `worker` and `beat` but not `worker-light` or `surya-controller`.
