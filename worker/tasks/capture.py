@@ -15,6 +15,7 @@ import json
 import logging
 
 from werkzeug.utils import secure_filename
+from pandoc_options import PPTX_ARGS
 
 import tasks as _pkg
 from tasks import surya_lifecycle as _surya
@@ -556,6 +557,8 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
             converted_path = os.path.join(output_dir, f"{safe_title}.{out_ext}")
 
             cmd = ['pandoc', '-f', 'markdown', '-t', to_format, output_path, '-o', converted_path]
+            if to_format == 'pptx':
+                cmd.extend(PPTX_ARGS)
             subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
             os.remove(output_path)
 
