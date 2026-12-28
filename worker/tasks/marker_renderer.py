@@ -1,6 +1,7 @@
 """Marker renderers for captured pages and PDFs. Imported by name, only where Marker is installed."""
 import logging
 import re
+from html import unescape
 
 from pdf_figures import figure_rects, share_inside
 
@@ -31,10 +32,55 @@ _DESCRIBED_PICTURE = re.compile(
 _TABLE_OR_IMG_WITHOUT_SOURCE = re.compile(rf'(<table\b.*?</table>)|{_SOURCELESS}', re.DOTALL)
 # Above this share of a figure inside picture blocks, it has been kept already.
 _KEPT_SHARE = 0.5
+_RAISED = re.compile(r'<sup>([0-9A-Za-z]+)</sup>')
+# A tag that the slice of text around a raised part has cut in two, or a whole one.
+_TAG_OR_PART = re.compile(r'^[^<>]*>|<[^<>]*(?:>|$)')
+_INLINE_TAG = re.compile(r'</?(?:a|b|i|u|em|strong|span|sup|sub|content-ref)\b[^<>]*>')
+_HREF = re.compile(r'href=["\']([^"\']+)["\']')
+_ADDRESS = re.compile(r'://|\bwww\.|[\w-]\.[a-z]{2,}/')
+# What shows that an address goes on, after the raised part or before it.
+_ADDRESS_GOES_ON = re.compile(r'[\w/=&%#?~+-]|\.\w')
+_UNFINISHED = tuple('/=&%#?~+-_')
+# Far enough around a raised part to see the address it is in.
+_NEARBY = 500
 
 
 def _is_empty_picture(html):
     return bool(_IMG.search(html)) and not _IMG_WITH_SOURCE.search(html) and not _TAG.sub('', html).strip()
+
+
+def _plain_addresses(html):
+    """Untags parts of web addresses, whose digits are set raised in some fonts.
+
+    At the end of an address it may also be a footnote marker. There it is untagged
+    if a link nearby has it in its address, or the address is unfinished without it.
+    """
+    def plain(part):
+        # The end of a block ends a word; the end of a link or bold text does not.
+        return _TAG_OR_PART.sub(' ', _INLINE_TAG.sub('', part))
+
+    def judge(match):
+        raised = match[1]
+        around = html[max(0, match.start() - _NEARBY):match.end() + _NEARBY]
+        before = plain(html[max(0, match.start() - _NEARBY):match.start()])
+        after = plain(html[match.end():match.end() + _NEARBY])
+        # Spaced out, or split over two blocks, it still sits between slashes.
+        if before.rstrip().endswith('/') and after.lstrip().startswith('/'):
+            return raised
+        word = re.search(r'\S*$', before)[0]
+        address = _ADDRESS.search(word)
+        if not address:
+            return match[0]
+        if _ADDRESS_GOES_ON.match(after) or len(raised) > 3:  # too long for a footnote
+            return raised
+        so_far = word[address.start():]
+        links = [unescape(link) for link in _HREF.findall(around)]
+        if any(so_far + raised in link for link in links):
+            return raised
+        complete = any(link.endswith(so_far) for link in links)
+        return raised if word.endswith(_UNFINISHED) and not complete else match[0]
+
+    return _RAISED.sub(judge, html)
 
 
 class CaptureRenderer(MarkdownRenderer):
@@ -71,7 +117,13 @@ class FigureRenderer(CaptureRenderer):
     """Adds back a PDF's pictures that no picture block holds.
 
     What Marker made of the region, such as a table, stays after the picture.
+    Web addresses are also freed of superscript tags.
     """
+
+    def extract_html(self, document, document_output, level=0):
+        html, images = super().extract_html(document, document_output, level)
+        # Only the whole page has each address in one piece.
+        return (_plain_addresses(html) if level == 0 else html), images
 
     def __call__(self, document):
         try:

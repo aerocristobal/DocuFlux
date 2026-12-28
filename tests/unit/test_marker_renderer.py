@@ -28,7 +28,7 @@ def renderer(monkeypatch):
             return f'crop of {block_id.name}'
 
         def extract_html(self, document, output, level=0):
-            return output, {'figure.jpeg': 'crop of figure'}
+            return output.html, {'figure.jpeg': 'crop of figure'}
 
     markdown = types.ModuleType('marker.renderers.markdown')
     markdown.MarkdownRenderer = MarkdownRenderer
@@ -136,3 +136,44 @@ def test_the_description_goes_when_the_figure_is_restored(renderer):
     figures._add_picture(None, page, (0, 0, 10, 10))
     assert form.html == '<p>Post</p>'
     assert page.structure == ['picture']
+
+
+@pytest.mark.parametrize('html, plain', [
+    ('<p>blog.abegong.com/<sup>2014</sup>/<sup>03</sup>/</p>', '<p>blog.abegong.com/2014/03/</p>'),
+    # As Marker renders tests/fixtures/pdf/urls.pdf: spaced out, over two blocks.
+    ('<p>http://records.example.org/ <sup>2014</sup> /</p><p><sup>03</sup> /desk.html</p>',
+     '<p>http://records.example.org/ 2014 /</p><p>03 /desk.html</p>'),
+    ('<p>example.org/story/<sup>4411</sup> says</p>', '<p>example.org/story/4411 says</p>'),
+    ('<p>http://www.<sup>37</sup>signals.com</p>', '<p>http://www.37signals.com</p>'),
+    ("<p><a href='http://a.io/'>http://a.io/p-</a><a href='http://a.io/'><sup>12</sup></a></p>",
+     "<p><a href='http://a.io/'>http://a.io/p-</a><a href='http://a.io/'>12</a></p>"),
+    ('<p>http://www.wsj.com/articles/SB<sup>10001424052970203</sup></p>',
+     '<p>http://www.wsj.com/articles/SB10001424052970203</p>'),
+    # Only the link itself tells the end of an address from a footnote.
+    ("<p>(<a href='http://bit.ly/2mp2334'>http://bit.ly/</a><sup>2</sup>mp<sup>2334</sup>). It</p>",
+     "<p>(<a href='http://bit.ly/2mp2334'>http://bit.ly/</a>2mp2334). It</p>"),
+    ("<p>(<a href='http://amzn.to/1K1g10O'>http://amzn.to/</a><sup>1</sup>K1g10<sup>O</sup>)</p>",
+     "<p>(<a href='http://amzn.to/1K1g10O'>http://amzn.to/</a>1K1g10O)</p>"),
+])
+def test_raised_characters_in_an_address_are_not_superscripts(renderer, html, plain):
+    figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
+    assert figures.extract_html(None, block('doc', 'Document', html))[0] == plain
+
+
+@pytest.mark.parametrize('html', [
+    '<p>A claim.<sup>3</sup> The area is 4 m<sup>2</sup>, or 9 m/s<sup>2</sup>.</p>',
+    '<p>See http://example.org/page.<sup>4</sup> Then more.</p>',
+    '<p>(http://example.org/page)<sup>5</sup></p>',
+    '<p>http://example.org/page <sup>6</sup></p>',
+    '<p>GitHub.com<sup>7</sup></p>',
+    '<p>See http://example.org/page<sup>4</sup> for more.</p>',
+    "<p><a href='http://example.org/page'>http://example.org/page</a><sup>4</sup> says</p>",
+    "<p><a href='http://example.org/'>http://example.org/</a><sup>4</sup> says</p>",
+    '<p>See http://example.org/page.<sup>4</sup></p><p>Then more.</p>',
+    '<li>http://example.org/page.<sup>4</sup></li><li>Next</li>',
+    '<p>on the 4<sup>th</sup> at 4 km/h<sup>2</sup></p>',
+    "<p>at http://example.org/.<a href='#page-2-0'><sup>8</sup></a></p>",
+])
+def test_real_superscripts_stay(renderer, html):
+    figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
+    assert figures.extract_html(None, block('doc', 'Document', html))[0] == html

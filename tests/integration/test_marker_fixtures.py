@@ -59,13 +59,12 @@ def test_every_internal_link_has_its_anchor():
 
 
 def test_the_url_fixture_keeps_its_address():
-    text = markdown('urls')
+    # Spacing and superscript tags aside: the latter are the next test's business.
+    text = re.sub(r'</?sup>|\s', '', markdown('urls'))
 
-    assert 'records.example.org' in text and '2014' in text
+    assert re.search(r'http://records\.example\.org/2014/03/desk\.html', text)
 
 
-@pytest.mark.xfail(strict=True, reason='raised digits in an address '
-                   'are tagged as superscript')
 def test_an_address_keeps_its_digits_plain():
     # The fixture has nothing that should be superscript.
     assert '<sup>' not in markdown('urls')
