@@ -192,7 +192,7 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 
 ### 6.3 Deployability
 
-- Docker Compose: base (GPU topology), `cpu` overlay (≤3 GB image, no Marker, no Surya services), `gpu` overlay (CUDA 13.3.1, ~15 GB), `tls` overlay (opt-in Redis TLS).
+- Docker Compose: base (GPU topology), `cpu` overlay (≤3 GB image, no Marker, no Surya services), `gpu` overlay (CUDA 13.5.1, ~15 GB), `tls` overlay (opt-in Redis TLS).
 - Kubernetes: namespace, Redis StatefulSet, web/worker Deployments with HPA (1–10 replicas), NetworkPolicies (`deploy/k8s/`).
 - HTTPS ingress is operator-managed (reverse proxy or Cloudflare Tunnel run outside Compose; the Compose tunnel overlay was removed).
 
@@ -268,7 +268,7 @@ The prioritized improvement backlog — 6 epics, 31 stories across conversion qu
 
 | # | Question / Risk | Impact |
 |---|-----------------|--------|
-| 1 | The worker GPU image is on CUDA 13.3.1 (`worker/Dockerfile`); the `llama-cpp-python[cuda]` wheel variant must keep matching it on any CUDA bump. The PyTorch wheel index in the GPU build is still `cu118`. | SLM GPU acceleration compatibility |
+| 1 | The worker GPU image is on CUDA 13.5.1 (`worker/Dockerfile`); the `llama-cpp-python[cuda]` wheel variant must keep matching it on any CUDA bump. The PyTorch wheel index in the GPU build is still `cu118`. | SLM GPU acceleration compatibility |
 | 2 | Should TinyLlama be replaced by a stronger small model (e.g., Qwen/Phi class) for metadata? | Metadata quality vs CPU/VRAM budget |
 | 3 | The SLM cleanup pass rejoins text by words, which loses Markdown line structure. Should it chunk by block? | Tables and headings in SLM output |
 | 4 | Marker license/upstream cadence — upgraded to 2.0.0 (v2 client/server model); upgrade policy undefined. | Supply-chain and quality drift |

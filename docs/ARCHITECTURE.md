@@ -272,7 +272,7 @@ States: `queued → in_progress → completed | failed`. Each `job:{uuid}` hash 
 
 There is no Cloudflare Compose overlay: `docker-compose.cloudflare.yml` was removed (#97). Tunnel ingress, if wanted, is run by the operator outside Compose; the helper files remain in `deploy/cloudflare/` and the old guide is kept, deprecated, at [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md).
 
-Build: `scripts/build.sh auto` detects GPU (`nvidia-smi`) and selects `BUILD_GPU`, which switches the worker base image (`nvcr.io/nvidia/cuda:13.3.1-cudnn-devel-ubuntu26.04` vs `ubuntu:26.04`) and requirements file (`requirements-true.txt` ~15 GB vs `requirements-false.txt` <3 GB).
+Build: `scripts/build.sh auto` detects GPU (`nvidia-smi`) and selects `BUILD_GPU`, which switches the worker base image (`nvcr.io/nvidia/cuda:13.5.1-cudnn-devel-ubuntu26.04` vs `ubuntu:26.04`) and requirements file (`requirements-true.txt` ~15 GB vs `requirements-false.txt` <3 GB).
 
 ### 5.2 Kubernetes (`deploy/k8s/`)
 

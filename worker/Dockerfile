@@ -11,7 +11,7 @@ ARG BUILD_GPU=true
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Stage 1: Base image selection (GPU with CUDA or CPU-only Ubuntu)
-FROM nvcr.io/nvidia/cuda:13.3.1-cudnn-devel-ubuntu26.04@sha256:ac4f1f98a10e63a6c6fec134f6e234205f92498f794a49ea674fad3192f54a37 AS base-true
+FROM nvcr.io/nvidia/cuda:13.5.1-cudnn-devel-ubuntu26.04@sha256:40c2d488b559764e8f01ad80a797a9ad5a51609be5727afa9fd9e1df4097f289 AS base-true
 FROM ubuntu:26.04 AS base-false
 # Apple Silicon: no GPU inside the container; the model server runs on the host.
 FROM ubuntu:26.04 AS base-metal

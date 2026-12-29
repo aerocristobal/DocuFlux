@@ -17,8 +17,8 @@ This automatically detects GPU availability and builds the appropriate image.
 ./scripts/build.sh gpu
 ```
 - Image size: ~15GB
-- Includes: CUDA 13.3 (`nvcr.io/nvidia/cuda:13.3.1-cudnn-devel-ubuntu26.04` base), PyTorch GPU, `marker-pdf[full]==2.0.0` (thin client — model weights live in the `surya-vlm` inference server, not in this image)
-- Requires: NVIDIA GPU with 16GB+ VRAM, and a host driver that supports CUDA 13.3 (`nvidia-smi` shows the supported version)
+- Includes: CUDA 13.5 (`nvcr.io/nvidia/cuda:13.5.1-cudnn-devel-ubuntu26.04` base), PyTorch GPU, `marker-pdf[full]==2.0.0` (thin client — model weights live in the `surya-vlm` inference server, not in this image)
+- Requires: NVIDIA GPU with 16GB+ VRAM, and a host driver that supports CUDA 13.5 (`nvidia-smi` shows the supported version)
 
 **CPU Build:**
 ```bash
@@ -133,7 +133,7 @@ GPU-side sizing knobs live on the `surya-vlm` service itself: `SURYA_MODEL` (def
 nvidia-smi
 
 # Verify Docker can access GPU
-docker run --rm --gpus all nvidia/cuda:13.3.1-base-ubuntu26.04 nvidia-smi
+docker run --rm --gpus all nvidia/cuda:13.5.1-base-ubuntu26.04 nvidia-smi
 ```
 
 ### Build Fails with ARG Error
