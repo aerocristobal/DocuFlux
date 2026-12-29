@@ -2,7 +2,9 @@
 
 This document describes the 15 alerting rules configured for DocuFlux in `deploy/monitoring/alerts.yml` and provides runbook guidance for operators.
 
-**Queue note:** the metrics exporter publishes `docuflux_queue_depth` for the `celery`, `default`, `high_priority` and `gpu` queues, but `QueueBacklog` and `QueueStalled` only match `queue_name="celery"`. DocuFlux routes work to `default`, `high_priority` and `gpu`, so these two rules do not watch the queues actually in use until the rule expressions are widened.
+**Queue note:** the metrics exporter publishes `docuflux_queue_depth` for the `celery`, `default`, `high_priority` and `gpu` queues, but `QueueBacklog` and `QueueStalled` only match `queue_name="celery"`. DocuFlux routes work to `default`, `high_priority` and `gpu`, so these two rules do not watch the queues actually in use until the rule expressions are widened. (The `celery` queue does fill today, with automatic metadata tasks that no worker consumes.)
+
+**Metrics note:** the `docuflux_*` metrics come from `worker/metrics.py`, whose port 9090 server is not currently started by any deployment (see [ARCHITECTURE.md](ARCHITECTURE.md) §9). Until it is, the rules built on them have no data, `up{job="docuflux-worker"}` cannot be scraped, and the `localhost:9090` commands below will not reach a worker.
 
 ## Alert Severity Levels
 
@@ -171,7 +173,7 @@ This document describes the 15 alerting rules configured for DocuFlux in `deploy
 1. **IMMEDIATE**: Free space by deleting old conversions
 2. Check emergency cleanup logs: `docker-compose logs worker | grep EMERGENCY`
 3. Identify largest files: `find /app/data -type f -exec du -h {} + | sort -rh | head -20`
-4. Delete manually if needed: `rm -rf /app/data/outputs/<old-job-ids>`
+4. Delete manually if needed: remove old job directories under `/app/data/outputs/` (move them to the trash where the host has one)
 
 **Common Causes**:
 - Cleanup failed or disabled
@@ -366,16 +368,18 @@ dd if=/dev/zero of=/app/data/testfile bs=1M count=10000
 
 # Test high failure rate (submit invalid conversions)
 for i in {1..20}; do
-  curl -F "file=@invalid.txt" -F "from=invalid" -F "to=pdf" http://localhost:5000/convert
+  curl -H "X-API-Key: $API_KEY" -F "file=@broken.pdf" -F "to_format=markdown" -F "engine=marker" \
+    http://localhost:5000/api/v1/convert
 done
 
 # Test queue backlog
 for i in {1..150}; do
-  curl -F "file=@large.pdf" -F "from=pdf_marker" -F "to=markdown" http://localhost:5000/convert
+  curl -H "X-API-Key: $API_KEY" -F "file=@large.pdf" -F "to_format=markdown" -F "engine=marker" \
+    http://localhost:5000/api/v1/convert
 done
 
-# Cleanup
-rm /app/data/testfile
+# Cleanup (inside the container, which has no trash)
+python3 -c "import os; os.remove('/app/data/testfile')"
 ```
 
 ### Verify Alert Rules
@@ -439,7 +443,7 @@ Recommended Grafana dashboards for DocuFlux:
 ## Related Documentation
 
 - [Prometheus Metrics](../worker/metrics.py) - Metrics definitions
-- [Health Checks](../web/app.py) - Health endpoint implementation
+- [Health Checks](../web/routes/health.py) - Health endpoint implementation
 - [Cleanup Logic](../worker/tasks/maintenance.py) - Data retention and cleanup (`worker/tasks/` package)
 - [GPU Monitoring](../worker/warmup.py) - GPU detection and monitoring
 

@@ -34,7 +34,7 @@ ls -la deploy/certs/redis/
 
 ### CA Certificate (`ca.crt`)
 - **Purpose**: Root certificate authority for internal PKI
-- **Validity**: 10 years (development), 90 days (production)
+- **Validity**: 10 years (`scripts/generate-redis-certs.sh`)
 - **Distribution**: Must be trusted by all services connecting to Redis
 
 ### Redis Server Certificate (`redis.crt`)
@@ -52,22 +52,21 @@ ls -la deploy/certs/redis/
 - Store production private keys in secrets management (Docker secrets, HashiCorp Vault, etc.)
 
 ⚠️ **Certificate Rotation**
-- Development certificates: Rotate annually or when compromised
+- Development certificates: Rotate annually or when compromised. The generator does not overwrite existing files and `renew-redis-certs.sh` therefore cannot replace them; move `deploy/certs/redis` aside first
 - Check expiration: `openssl x509 -in deploy/certs/redis/redis.crt -noout -dates`
 
 ## Verifying TLS Connection
 
+Redis is not published to the host, and `docker-compose.tls.yml` serves TLS on
+port 6380. The overlay is incomplete; read
+[Certificate Management](../../docs/CERTIFICATE_MANAGEMENT.md) first. The
+examples below run where `redis` resolves, inside the Compose network.
+
 ### Test Redis TLS Connection
 
 ```bash
-# Using redis-cli
-redis-cli \
-  --tls \
-  --cert deploy/certs/redis/redis.crt \
-  --key deploy/certs/redis/redis.key \
-  --cacert deploy/certs/redis/ca.crt \
-  -h localhost \
-  ping
+docker compose -f docker-compose.yml -f docker-compose.tls.yml exec redis \
+  redis-cli -p 6380 --tls --cacert /certs/redis/ca.crt -a "$REDIS_PASSWORD" ping
 
 # Expected output: PONG
 ```
@@ -75,15 +74,15 @@ redis-cli \
 ### Test Python Connection
 
 ```python
+import os
 import redis
 
 client = redis.Redis(
-    host='localhost',
-    port=6379,
+    host='redis',
+    port=6380,
+    password=os.environ['REDIS_PASSWORD'],
     ssl=True,
-    ssl_ca_certs='deploy/certs/redis/ca.crt',
-    ssl_certfile='deploy/certs/redis/redis.crt',
-    ssl_keyfile='deploy/certs/redis/redis.key',
+    ssl_ca_certs='/certs/redis/ca.crt',
     ssl_cert_reqs='required'
 )
 
@@ -111,7 +110,7 @@ Error: Connection refused
 
 **Solution**: Check Redis is running with TLS enabled:
 ```bash
-docker-compose logs redis | grep TLS
+docker compose logs redis | grep TLS
 ```
 
 ### Hostname Mismatch
@@ -124,6 +123,7 @@ Error: Hostname 'redis' doesn't match certificate
 
 ## Related Documentation
 
+- [Certificate Management](../../docs/CERTIFICATE_MANAGEMENT.md)
 - **Certificate Generation**: `scripts/generate-redis-certs.sh`
 - **Epic 24**: Encryption in Transit with Redis TLS
 - **Redis TLS Docs**: https://redis.io/docs/management/security/encryption/

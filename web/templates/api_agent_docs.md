@@ -24,12 +24,14 @@ X-API-Key: dk_...
 POST /api/v1/auth/keys
 Content-Type: application/json
 
-{"label": "my-integration"}
+{"label": "my-integration", "expires_in_days": 30}
 ```
+
+This call needs `Authorization: Bearer <ADMIN_API_SECRET>`. `expires_in_days` is optional (default 90).
 
 Response (201):
 ```json
-{"api_key": "dk_...", "created_at": "1709000000.0", "label": "my-integration"}
+{"api_key": "dk_...", "created_at": "1709000000.0", "label": "my-integration", "expires_at": "1711592000.0"}
 ```
 
 Store the key — it is not shown again.
@@ -52,12 +54,14 @@ DELETE /api/v1/auth/keys/<key>
 | GET | `/api/v1/formats` | No | List supported formats |
 | POST | `/api/v1/webhooks` | API key | Register webhook for job notifications |
 | GET | `/api/v1/webhooks/<job_id>` | API key | Get registered webhook for a job |
-| POST | `/api/v1/jobs/<job_id>/extract-metadata` | API key | Trigger SLM metadata extraction |
+| POST | `/api/v1/jobs/<job_id>/extract-metadata` | API key | Trigger SLM metadata extraction (currently ends `SKIPPED`) |
 | POST | `/api/v1/capture/sessions` | No | Create browser capture session |
 | POST | `/api/v1/capture/sessions/<id>/pages` | No | Submit captured pages |
 | POST | `/api/v1/capture/sessions/<id>/images` | No | Upload a capture image |
 | POST | `/api/v1/capture/sessions/<id>/finish` | No | Finish session, queue conversion |
 | GET | `/api/v1/capture/sessions/<id>/status` | No | Capture session status |
+| DELETE | `/api/v1/capture/sessions/<id>/pages/<page_sequence>` | No | Remove a captured page |
+| GET | `/api/v1/capture/health` | No | Reachability check |
 | GET | `/api/v1/admin/dlq` | Admin | Dead letter queue contents |
 | GET | `/api/v1/admin/captures` | Admin | Global capture index |
 | GET | `/api/v1/admin/surya` | No | Surya VLM lifecycle state |
@@ -70,7 +74,7 @@ Admin = `Authorization: Bearer <ADMIN_API_SECRET>` (401 missing, 403 wrong, 503 
 
 ### OCR mode and Surya
 
-Marker conversions (`engine=marker`) need the Surya VLM (GPU, >= 16 GB VRAM). In `cpu_only` mode they return `409` (`AI engine disabled (OCR mode is cpu_only); use the OCR engine instead`). In `on_demand` mode (default) they are accepted and request a Surya load; it is unloaded after `idle_timeout_min` of inactivity unless pinned by `POST /api/v1/admin/surya {"action":"load"}`. That call returns `202` with `{state, desired, pinned, surya_supported, mode, idle_timeout_min}`; `409` if the host lacks a supported GPU or the mode is `cpu_only`. State (`stopped|starting|running|stopping|error`) is also in `GET /api/status/services` as `surya_state` (plus `ocr_mode`, `idle_timeout_min`, `surya_supported`) and pushed on the `surya_state_update` Socket.IO event.
+Marker conversions (`engine=marker`, `hybrid`, `marker_slm`) need the Surya VLM (GPU, >= 16 GB VRAM). In `cpu_only` mode they return `409` (`AI engine disabled (OCR mode is cpu_only); use the OCR engine instead`). In `on_demand` mode (default) they are accepted and request a Surya load; it is unloaded after `idle_timeout_min` of inactivity unless pinned by `POST /api/v1/admin/surya {"action":"load"}`. That call returns `202` with `{state, desired, pinned, surya_supported, mode, idle_timeout_min}`; `409` if the host lacks a supported GPU or the mode is `cpu_only`. State (`stopped|starting|running|stopping|error`) is also in `GET /api/status/services` as `surya_state` (plus `ocr_mode`, `idle_timeout_min`, `surya_supported`) and pushed on the `surya_state_update` Socket.IO event.
 
 ### POST /api/v1/convert
 
@@ -81,9 +85,9 @@ Multipart form data:
 | file | Yes | The document file |
 | to_format | Yes | Target format key (e.g. `markdown`, `docx`, `pdf`) |
 | from_format | No | Source format key (auto-detected from extension if omitted) |
-| engine | No | `pandoc` (default) or `marker` |
-| force_ocr | No | Force OCR for Marker engine (default: false) |
-| use_llm | No | Use LLM for Marker engine (default: false) |
+| engine | No | `pandoc` (default); for PDF input also `marker`, `hybrid`, `marker_slm` or `ocr` (Tesseract) |
+| force_ocr | No | `true` forces OCR in the Marker engines (default: false) |
+| include_images | No | Keep images extracted by the Marker engines (default: true) |
 | pandoc_options | No | JSON object of Pandoc options (engine=pandoc only). See [Pandoc Options](#pandoc-options-reference) |
 
 Response (202):
@@ -106,6 +110,7 @@ Response (200):
   "progress": 100,
   "filename": "document.pdf",
   "from_format": "pdf_marker",
+  "metadata": {"pages": 3, "images_extracted": 2, "tables_detected": 1},
   "to_format": "markdown",
   "engine": "marker",
   "created_at": "...",
@@ -121,7 +126,7 @@ Returns the converted file directly. Multi-file outputs are returned as a ZIP ar
 
 ### GET /api/v1/formats
 
-Returns JSON array of all supported formats with keys, directions, and extensions.
+Returns a JSON object with `input_formats`, `output_formats` and `conversions`.
 
 ### POST /api/v1/webhooks
 
@@ -129,7 +134,7 @@ Returns JSON array of all supported formats with keys, directions, and extension
 {"job_id": "<uuid>", "webhook_url": "https://example.com/hook"}
 ```
 
-When the job completes (SUCCESS or FAILURE), DocuFlux POSTs a JSON payload to the registered URL.
+When the job completes (SUCCESS or FAILURE), DocuFlux POSTs a JSON payload (`job_id`, `status`, `timestamp`, plus `download_url` or `error`) to the registered URL once, with no retries.
 
 ## Supported Formats
 
@@ -147,9 +152,12 @@ When the job completes (SUCCESS or FAILURE), DocuFlux POSTs a JSON payload to th
 
 | Status | Meaning |
 |--------|---------|
-| `queued` | Job accepted, waiting for worker |
+| `pending` | Job accepted, waiting for worker (the submit response says `queued`) |
 | `processing` | Conversion in progress |
 | `success` | Done — download available |
+| `completed-with-warnings` | Done, but the output scored `poor`; see `quality` |
+| `revoked` | Cancelled |
+| `capturing` | Browser capture still receiving pages |
 | `failure` | Conversion failed — `error` field has details |
 
 ## Rate Limits
@@ -166,27 +174,32 @@ When the job completes (SUCCESS or FAILURE), DocuFlux POSTs a JSON payload to th
 ```bash
 # 1. Create an API key
 curl -s -X POST {{ base_url }}/api/v1/auth/keys \
+  -H "Authorization: Bearer $ADMIN_API_SECRET" \
   -H "Content-Type: application/json" \
   -d '{"label": "ai-agent"}'
 
 # 2. Convert a PDF to Markdown
 curl -s -X POST {{ base_url }}/api/v1/convert \
+  -H "X-API-Key: dk_..." \
   -F "file=@document.pdf" \
+  -F "engine=marker" \
   -F "to_format=markdown"
 
 # 3. Poll status (replace JOB_ID)
 curl -s {{ base_url }}/api/v1/status/JOB_ID
 
 # 4. Download result
-curl -s -O {{ base_url }}/api/v1/download/JOB_ID
+curl -s -OJ -H "X-API-Key: dk_..." {{ base_url }}/api/v1/download/JOB_ID
 
 # 5. Convert DOCX to HTML
 curl -s -X POST {{ base_url }}/api/v1/convert \
+  -H "X-API-Key: dk_..." \
   -F "file=@report.docx" \
   -F "to_format=html"
 
 # 6. Register a webhook instead of polling
 curl -s -X POST {{ base_url }}/api/v1/webhooks \
+  -H "X-API-Key: dk_..." \
   -H "Content-Type: application/json" \
   -d '{"job_id": "JOB_ID", "webhook_url": "https://example.com/hook"}'
 
@@ -219,6 +232,7 @@ When using `engine=pandoc`, you can pass a `pandoc_options` JSON object to contr
 
 ```bash
 curl -s -X POST {{ base_url }}/api/v1/convert \
+  -H "X-API-Key: dk_..." \
   -F "file=@report.md" \
   -F "to_format=pdf" \
   -F 'pandoc_options={"toc": true, "number_sections": true, "variables": {"fontsize": "11pt", "geometry": "margin=0.75in"}}'
@@ -233,4 +247,4 @@ All errors return JSON with an `error` field:
 {"error": "description of what went wrong"}
 ```
 
-Common HTTP status codes: 400 (bad request), 404 (not found), 410 (expired), 409 (OCR mode cpu_only / state conflict), 422 (unsupported format), 429 (rate limited), 507 (storage full).
+Common HTTP status codes: 400 (bad request), 404 (not found), 410 (expired), 401/403 (missing, expired or invalid key), 409 (OCR mode cpu_only / state conflict), 422 (unsupported format), 429 (rate limited), 507 (storage full).

@@ -1,9 +1,9 @@
 # DocuFlux — Architecture Document
 
-**Status:** Current-state description · **Last updated:** 2026-10-22
-**Related docs:** [PRD.md](PRD.md) · [BACKLOG.md](user-stories/BACKLOG.md) · [API.md](API.md) · [CONFIGURATION.md](CONFIGURATION.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [AI_INTEGRATION.md](AI_INTEGRATION.md)
+**Status:** Current-state description · **Last updated:** 2026-12-28
+**Related docs:** [PRD.md](PRD.md) · [API.md](API.md) · [CONFIGURATION.md](CONFIGURATION.md) · [DEPLOYMENT.md](DEPLOYMENT.md) · [AI_INTEGRATION.md](AI_INTEGRATION.md)
 
-This document describes the system as it exists today, including known gaps. Planned changes are referenced by their [BACKLOG.md](user-stories/BACKLOG.md) story IDs.
+This document describes the system as it exists today, including known gaps. Story IDs such as "6.3" refer to the archived [improvement backlog](archive/BACKLOG.md); current work is tracked with `mote`.
 
 ---
 
@@ -15,7 +15,7 @@ flowchart TB
         U[Browser User]
         A[API Client / Pipeline]
         E[Browser Extension<br/>Chrome / Firefox]
-        G[LLM Agent<br/>MCP Consumer]
+        G[LLM Agent]
     end
 
     DF[DocuFlux Deployment<br/>document conversion service]
@@ -23,14 +23,14 @@ flowchart TB
     subgraph External
         S3[(S3-compatible storage<br/>optional backend)]
         WH[Webhook Receivers]
-        MS[Model Artifact Sources<br/>Surya OCR weights (surya-vlm)<br/>TinyLlama GGUF (worker)<br/>fetched at startup only]
+        MS[Model Artifact Sources<br/>Surya OCR weights (surya-vlm)<br/>fetched at startup only]
         CF[Cloudflare Tunnel<br/>optional ingress]
     end
 
     U -->|HTTPS / WebSocket| DF
     A -->|REST API v1 + dk_ key| DF
     E -->|Capture API, CORS-scoped| DF
-    G -->|MCP tools| DF
+    G -->|REST API v1, GET /api| DF
     DF -->|store/retrieve| S3
     DF -->|POST on job completion| WH
     MS -.->|fetched at build/startup| DF
@@ -49,8 +49,8 @@ Nine runtime containers (the last two exist only for the Compose on-demand Surya
 flowchart LR
     subgraph Docker network
         WEB[web<br/>Flask 3.1 + eventlet<br/>SocketIO, Gunicorn<br/>:5000]
-        RED[(redis 7-alpine<br/>DB0 Celery broker<br/>DB1 job metadata, encrypted)]
-        WRK[worker<br/>Celery, pool=solo, -Q gpu<br/>Marker thin client · SLM<br/>metrics :9090]
+        RED[(redis 7-alpine<br/>DB0 Celery broker<br/>DB1 job metadata)]
+        WRK[worker<br/>Celery, pool=solo, -Q gpu<br/>Marker thin client · SLM]
         WLT[worker-light<br/>Celery, pool=solo<br/>-Q high_priority,default<br/>Pandoc · OCR · metadata · maintenance]
         SVLM[surya-vlm<br/>vLLM serving datalab-to/surya-ocr-2<br/>:8000 internal, started on demand]
         BEAT[beat<br/>Celery Beat<br/>cleanup + metrics every 120s]
@@ -61,7 +61,7 @@ flowchart LR
         DSP[docker-socket-proxy<br/>HAProxy allowlist :2375]
     end
     EXT[browser extension<br/>extension-src/]
-    VOL[(shared volume<br/>data/uploads · data/outputs<br/>AES-256-GCM encrypted)]
+    VOL[(shared volume<br/>data/uploads · data/outputs)]
 
     EXT -->|capture API| WEB
     WEB <-->|broker + metadata| RED
@@ -89,8 +89,8 @@ flowchart LR
 - `pool=solo`, concurrency 1, `max_tasks_per_child=50`, `acks_late=True`, `reject_on_worker_lost=True`.
 - Two Compose services share the `worker/` image code: `worker` is the heavy lane (`-Q gpu`: Marker, Marker+SLM, hybrid; reserves the NVIDIA device) and `worker-light` is the light lane (`-Q high_priority,default`: Pandoc, Tesseract OCR, SLM metadata, capture, maintenance; built with `BUILD_GPU=false`, no GPU). A long Marker job therefore no longer blocks Pandoc or maintenance tasks (Story 6.3).
 - 15 tasks in the `worker/tasks/` package: `conversion.py` (`convert_document`, `convert_with_marker`, `convert_with_marker_slm`, `convert_with_hybrid`, `convert_with_ocr`), `capture.py` (`process_capture_batch`, `assemble_capture_session`, `analyze_screenshot_layout`, `agentic_page_turner`), `metadata.py` (`extract_slm_metadata`, `test_amazon_session`), `maintenance.py` (`cleanup_old_files`, `sweep_orphaned_temp_files`, `migrate_filesystem_jobs`, `update_metrics`).
-- `warmup.py` detects GPU, eagerly loads the SLM, and probes the shared Surya inference server (`check_inference_server()`); Marker model weights live in the `surya-vlm` process — the worker is a thin client whose artifact dict is lazily created on first conversion (fast, ~1 s).
-- Prometheus metrics on port 9090 (`metrics.py`).
+- `warmup.py`, a separate process started by `entrypoint.sh`, detects the GPU, loads the SLM (into that process only, see §9) and probes the shared Surya inference server (`check_inference_server()`); Marker model weights live in the `surya-vlm` process — the worker is a thin client whose artifact dict is lazily created on first conversion (fast, ~1 s).
+- Prometheus metrics are defined in `metrics.py` with a `/metrics` app for port 9090, which nothing currently starts (§9).
 
 ### 2.3 `beat` — Celery Beat
 
@@ -98,12 +98,12 @@ flowchart LR
 
 ### 2.4 `redis` — broker and metadata store
 
-- DB 0: Celery broker + result backend; DB 1: job metadata hashes (values encrypted via `shared/redis_encryption.py`), capture sessions, API keys, rate-limit counters, dead-letter queue (`dlq:tasks`).
+- DB 0: Celery broker + result backend; DB 1: job metadata hashes (stored as plain values), capture sessions, API keys, rate-limit counters, dead-letter queue (`dlq:tasks`).
 - `requirepass`, 256 MB `maxmemory` with `noeviction`, AOF persistence. **TLS:** the base `docker-compose.yml` runs plaintext `redis://` on 6379 (internal network only, no published port). TLS is an opt-in overlay (`docker-compose.tls.yml`, see §6.3 and [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)). Sentinel HA supported via config.
 
 ### 2.5 `mcp-server` — Playwright automation (`mcp_server/`)
 
-- Node.js HTTP server (internal port 8080) exposing browser actions; authenticated by `MCP_SECRET` bearer token; reachable only from the worker. Runs as `pwuser` with a container healthcheck (Backlog 4.5, done).
+- Node.js HTTP server (internal port 8080) exposing browser actions (`POST /execute`, `GET /health`); it is not a Model Context Protocol server. Authenticated by `MCP_SECRET` bearer token; reachable only from the workers. The tasks that call it (`analyze_screenshot_layout`, `agentic_page_turner`, `test_amazon_session`) are not queued by any web route. Runs as `pwuser` with a container healthcheck (Backlog 4.5, done).
 
 ### 2.6 Browser extension (`extension-src/`)
 
@@ -142,7 +142,7 @@ flowchart TB
         VAL[validation.py<br/>magic bytes · UUID · SSRF · filename]
     end
     subgraph shared
-        ENC[encryption.py<br/>AES-256-GCM]
+        ENC[encryption.py<br/>AES-256-GCM, decrypt path only]
         STO[storage.py<br/>local FS / S3]
         KEY[key_manager.py]
         JMD[job_metadata.py]
@@ -151,10 +151,11 @@ flowchart TB
         POPT[pandoc_options.py]
         SEC[secrets_manager.py]
     end
-    CONV --> VAL & ENC & STO & JMD & FMT
+    CONV --> VAL & STO & JMD & FMT
+    APP --> ENC
     CAP --> VAL & JMD
     AUTH --> KEY
-    APP --> SEC & RENC
+    APP --> SEC
 ```
 
 ### 3.2 Worker engine selection
@@ -197,19 +198,19 @@ sequenceDiagram
 
     C->>W: POST /api/v1/convert (multipart)
     W->>W: validate (magic bytes, size, disk space, rate limit)
-    W->>V: encrypt upload (AES-256-GCM)
-    W->>R: HSET job:{id} status=queued (encrypted values)
+    W->>V: save upload
+    W->>R: HSET job:{id} status=PENDING
     W->>R: enqueue Celery task (queue by engine/size)
     W-->>C: 202 {job_id}
     K->>R: dequeue task
-    K->>V: decrypt input
+    K->>V: read input
     K->>K: convert (Pandoc / Marker / hybrid)
-    K->>V: encrypt output (+ images/)
-    K->>R: HSET status=completed, progress=100
+    K->>V: write output (+ images/)
+    K->>R: HSET status=SUCCESS, progress=100
     R-->>W: pub/sub
     W-->>C: SocketIO job_update
     C->>W: GET /api/v1/download/{id}
-    W->>V: decrypt (zip if multi-file)
+    W->>V: read (zip if multi-file)
     W-->>C: stream attachment
     Note over R,V: Beat cleanup: 10 min post-download / 1 h undownloaded / 5 min failed (captures: 1 h / 24 h / 1 h)
 ```
@@ -224,17 +225,17 @@ sequenceDiagram
     participant K as worker
 
     E->>W: POST /capture/sessions → session_id
-    loop pages (≤500, batches of 50)
-        E->>W: POST /sessions/{id}/pages (html + screenshot b64)
+    loop pages (≤500)
+        E->>W: POST /sessions/{id}/pages (text, images, screenshot)
         W->>R: RPUSH session page (MULTI, under a per-session lock)
-        R->>K: process_capture_batch (per 50 pages)
+        R->>K: process_capture_batch (8 pages on GPU, else 50)
         K->>K: screenshots → Marker (gpu lane) or Tesseract (light lane)
     end
     E->>W: POST /sessions/{id}/finish
     W->>R: enqueue assemble_capture_session
     K->>K: re-queue itself every 10 s until batches settle
     K->>K: merge batch markdown + images + YAML front matter
-    K->>R: status=completed (progress 75%→100%)
+    K->>R: status=SUCCESS (progress 75%→100%)
 ```
 
 ### 4.3 Webhook delivery
@@ -248,13 +249,13 @@ sequenceDiagram
 
     C->>W: POST /api/v1/webhooks {job_id, url}
     W->>W: SSRF validation (IP blocklist, scheme, optional HTTPS-only)
-    K->>H: POST {job_id, status, download_url, slm_metadata}
-    Note over K,H: 3 retries on failure
+    K->>H: POST {job_id, status, timestamp, download_url, quality}
+    Note over K,H: single attempt, 5 s timeout, no retries
 ```
 
 ### 4.4 Job metadata lifecycle (Redis DB 1)
 
-States: `queued → in_progress → completed | failed`. Each `job:{uuid}` hash carries status, progress (0–100), stage, filenames, formats, engine, timestamps, and (post-Marker) SLM metadata — values encrypted at rest. TTLs and the Beat sweep enforce retention; failed tasks additionally land in `dlq:tasks` for inspection.
+Stored states: `PENDING → PROCESSING → SUCCESS | FAILURE`, or `REVOKED` on cancel (the API lower-cases them and reports `completed-with-warnings` for a `poor` quality grade). Each `job:{uuid}` hash carries status, progress (0–100), stage, filenames, formats, engine, timestamps, and (post-Marker) SLM metadata. TTLs and the Beat sweep enforce retention; failed tasks additionally land in `dlq:tasks` for inspection.
 
 ---
 
@@ -276,7 +277,7 @@ Build: `scripts/build.sh auto` detects GPU (`nvidia-smi`) and selects `BUILD_GPU
 
 ### 5.2 Kubernetes (`deploy/k8s/`)
 
-Namespace, registry secret, Redis StatefulSet, web Deployment (2 replicas + HPA 1–10), worker Deployments (CPU and GPU variants + HPA), NetworkPolicies restricting inter-pod traffic. Manifests are not validated in CI (Backlog 5.4 adjacent). The on-demand `surya-vlm` lifecycle (§7.3) is **Compose-only**: Kubernetes keeps `surya-vlm` always-on (`replicas: 1`), with no controller or Docker socket; scale-to-zero on k8s is deferred.
+Namespace, a `Secret` template, Redis Deployment with a volume claim, web Deployment (2 replicas, Service, Ingress), CPU worker Deployment (2 replicas, autoscaled 1–10, `-Q default,high_priority`), GPU worker Deployment (`--concurrency=2 -Q gpu,default,high_priority`), beat, NetworkPolicies restricting inter-pod traffic. There is no `worker-light`. Manifests are not validated in CI. The on-demand `surya-vlm` lifecycle (§7.3) is **Compose-only**: Kubernetes keeps `surya-vlm` always-on (`replicas: 1`), with no controller or Docker socket; scale-to-zero on k8s is deferred.
 
 ### 5.3 Hardware capability matrix
 
@@ -285,7 +286,7 @@ Namespace, registry secret, Redis StatefulSet, web Deployment (2 replicas + HPA 
 | Pandoc conversion | ✅ | ✅ |
 | Marker PDF→Markdown | ✅ | ❌ |
 | Scanned PDF (OCR) | ✅ (Marker; Surya loaded on demand) | Tesseract — the `cpu_only` path (`OCR_MODE=cpu_only`); Marker is not offered |
-| SLM metadata | ✅ (GPU layers) | ✅ (slower) |
+| SLM metadata | Not running (§9) | Not running (§9) |
 | Capture assembly (OCR path) | ✅ Marker | ✅ Tesseract |
 
 ---
@@ -312,18 +313,17 @@ flowchart LR
 
 ### 6.2 Authentication & authorization
 
-- **API keys:** `dk_`-prefixed, created/revoked via `/api/v1/auth/keys` under `ADMIN_API_SECRET` bearer auth; stored hashed (`shared/key_manager.py`); presented as `X-API-Key`. Keys expire after `API_KEY_DEFAULT_TTL_DAYS` (default 90) unless a per-key `expires_in_days` is given at creation. **Gap:** no per-key usage audit log.
+- **API keys:** `dk_`-prefixed, created/revoked via `/api/v1/auth/keys` under `ADMIN_API_SECRET` bearer auth; stored in Redis under `apikey:<key>` (the key itself is part of the Redis key name, not hashed); presented as `X-API-Key`. Keys expire after `API_KEY_DEFAULT_TTL_DAYS` (default 90) unless a per-key `expires_in_days` is given at creation. Authorisations and rejections are logged as `api_key_audit` events with a derived key ID, and `last_used_at` is recorded.
 - **Sessions:** `HTTPONLY`, `SameSite=Lax`; `SESSION_COOKIE_SECURE` opt-in (must be enabled behind HTTPS).
 - **CSRF:** Flask-WTF on browser-facing routes.
 - **MCP:** bearer-token (`MCP_SECRET`) on an internal-only endpoint.
 
 ### 6.3 Encryption
 
-- **Files at rest:** AES-256-GCM with per-job DEKs wrapped by `MASTER_ENCRYPTION_KEY` (`shared/encryption.py`).
-- **Redis payloads:** job metadata values encrypted (`shared/redis_encryption.py`).
+- **At rest: not applied.** `shared/encryption.py` (AES-256-GCM), `shared/key_manager.py` (per-job DEKs wrapped by `MASTER_ENCRYPTION_KEY`) and `shared/redis_encryption.py` exist and are tested, but no route or task encrypts an upload, an output or job metadata. Tasks record outputs with `encrypted=false`; the only reachable use of the modules is decryption in the download path. With the S3 backend, `S3_SSE_ALGORITHM` can ask the bucket to encrypt objects on its side.
 - **Key sourcing:** Docker secrets → env vars → `.env` (`shared/secrets_manager.py`); fail-fast in production if absent; ephemeral keys auto-generated in dev.
-- **Redis transport:** plaintext on the internal Docker network by default; the `docker-compose.tls.yml` overlay enables TLS-only Redis (6380) for `web`/`worker`/`beat` but not yet `worker-light` or `surya-controller` (§5.1). All Redis clients are built through `shared/redis_client.py`, which verifies the CA whenever the URL is `rediss://`; note `surya-controller` builds its own `redis.Redis.from_url` clients instead.
-- **Gaps:** no documented `MASTER_ENCRYPTION_KEY` rotation procedure.
+- **Redis transport:** plaintext on the internal Docker network by default; the `docker-compose.tls.yml` overlay enables TLS-only Redis (6380) for `web`/`worker`/`beat` but not yet `worker-light` or `surya-controller` (§5.1). The metadata clients in `web` and `worker` are built through `shared/redis_client.py`, which verifies the CA whenever the URL is `rediss://`. Celery's own broker and result-backend connections, and the clients in `surya-controller`, are not (§9).
+- **Gaps:** encryption at rest (above); no documented `MASTER_ENCRYPTION_KEY` rotation procedure.
 
 ### 6.4 Input validation (`web/validation.py`)
 
@@ -342,7 +342,7 @@ Non-root users in web and worker images; `cap_drop: [ALL]`; `no-new-privileges`;
 
 ### 6.7 OSCAL control mapping
 
-`oscal/component-definition.json` and `oscal/ssp.json` map mechanisms to NIST SP 800-53 controls (AC-2/AC-3 → API keys, AU-2 → logging, SC-8 → transport encryption, SC-28 → encryption at rest), validated by `.github/workflows/oscal-validate.yml`. Closing Epic 4 gaps should update the corresponding SSP statements (Backlog 5.5).
+`oscal/component-definition.json` and `oscal/ssp.json` map mechanisms to NIST SP 800-53 controls (AC-2/AC-3 → API keys, AU-2 → logging, SC-8 → transport encryption, SC-28 → encryption at rest), schema-validated by `.github/workflows/oscal-validate.yml`. Schema validation does not check the statements against the code; the SC-28 claim is not met today (§6.3).
 
 ---
 
@@ -351,7 +351,7 @@ Non-root users in web and worker images; `cap_drop: [ALL]`; `no-new-privileges`;
 ### 7.1 Observability
 
 - **Logging:** web and worker tiers emit structured JSON via `shared/logging_config.py` (web with request-ID correlation, worker with job context).
-- **Metrics:** Prometheus counters/histograms/gauges in `worker/metrics.py` (conversion totals/durations/failures, GPU utilization, queue depth) + `prometheus-flask-exporter` on web; Grafana dashboard in `docs/grafana-dashboard.json` and alert rules in `deploy/monitoring/alerts.yml` ([ALERTING.md](ALERTING.md)).
+- **Metrics:** Prometheus counters/histograms/gauges in `worker/metrics.py` (conversion totals/durations/failures, GPU utilization, queue depth; not currently served, §9) and `prometheus-flask-exporter` on web (`/metrics`, port 5000); Grafana dashboard in `docs/grafana-dashboard.json` and alert rules in `deploy/monitoring/alerts.yml` ([ALERTING.md](ALERTING.md)).
 - **Healthchecks:** `/healthz`, `/readyz`, `/api/health` on web. The `worker` and `worker-light` Docker healthchecks run `celery inspect ping` against the container's own node; `beat` checks its process; `surya-vlm` polls vLLM `/health` (503 until the model is loaded).
 
 ### 7.2 Configuration
@@ -361,7 +361,7 @@ Single Pydantic Settings class (`config.py`); precedence Docker secrets → envi
 ### 7.3 Model lifecycle
 
 - Marker (v2, `marker-pdf 2.0.0`): the worker is a thin client attaching to the shared `surya-vlm` inference server via `SURYA_INFERENCE_URL` (`http://surya-vlm:8000/v1`; `SURYA_INFERENCE_AUTOSTART=false` — the deployment owns the server). A lazy `create_model_dict()` builds the client-side artifact dict on first conversion per worker process (~1 s; the ~30 s in-process weight load of v1 is gone); it is cached for the process's lifetime (recycled every 50 tasks via `max_tasks_per_child`). Model weights live in the server process, sized by `VLLM_GPU_MEMORY_UTILIZATION`.
-- SLM (TinyLlama GGUF): eagerly loaded at worker start (`warmup.py`), GPU layers when available.
+- SLM (TinyLlama GGUF, not downloaded by default): loaded by `warmup.py` in its own process, so the Celery tasks find no model (§9). `n_gpu_layers=-1` is requested when a GPU is detected.
 - GPU memory: `_cleanup_marker_memory()` after every Marker task releases only the worker's local objects (`gc.collect()`); `torch.cuda.empty_cache()` would act on a worker-local CUDA context that no longer holds model weights, so it is not used. Weights live in the `surya-vlm` process, whose VRAM footprint is managed server-side; `shutdown_marker_models()` at worker shutdown is a no-op when attached to a remote server. Residual risk (server-side state) is addressed by the recycling decision below.
 
 #### Inference server recycling
@@ -405,6 +405,7 @@ An admin can load or unload manually (`/api/v1/admin/surya`, `ADMIN_API_SECRET` 
 **Consequences:** No relational querying or long-term history; durability depends on AOF; `noeviction` at 256 MB means load spikes surface as write errors rather than silent data loss.
 
 ### ADR-004: Envelope encryption at rest
+**Status:** the components were built; they are not wired into the write path (§6.3).
 **Decision:** AES-256-GCM with per-job data-encryption keys wrapped by a master key, applied to files and Redis metadata values.
 **Rationale:** Confidentiality on shared volumes and in Redis dumps; per-job DEKs limit blast radius; GCM provides integrity.
 **Consequences:** Key management is the critical path (rotation undocumented); crypto code is held to per-module coverage floors (`pyproject.toml`); CPU overhead on every file touch.
@@ -418,16 +419,25 @@ An admin can load or unload manually (`/api/v1/admin/surya`, `ADMIN_API_SECRET` 
 
 ## 9. Known Limitations and Planned Evolution
 
-The quality scoring, CPU OCR, light-lane worker and most hardening stories from [Backlog](user-stories/BACKLOG.md) Epics 1–6 have shipped; the limitations that remain are below.
+The quality scoring, CPU OCR, light-lane worker and most hardening stories from the [archived backlog](archive/BACKLOG.md) have shipped; the limitations that remain are below. The first rows are gaps between intent and code, found by reading it.
 
 | Limitation | Where | Notes / planned evolution |
 |------------|-------|---------------------------|
+| Nothing is encrypted at rest | `web/routes/`, `worker/tasks/`, `shared/job_metadata.py` | See §6.3. |
+| Worker metrics are not served | `worker/metrics.py`, `worker/entrypoint.sh` | `start_metrics_server()` runs only when the module is executed directly, so port 9090 is closed and the Grafana dashboard and most alert rules have no data. |
+| SLM never loaded in the Celery worker | `worker/warmup.py`, `worker/tasks/metadata.py`, `worker/tasks/conversion.py` | `get_slm_model()` returns the module global, which only `warmup()` in the separate `warmup.py` process sets. Extraction records `slm_status: SKIPPED`; refinement is a no-op. |
+| Automatic metadata extraction is never consumed | `worker/tasks/conversion.py`, `worker/tasks/__init__.py` | `extract_slm_metadata.delay()` has no route, so it goes to the `celery` queue; workers consume only `gpu`, `high_priority` and `default`. The tasks accumulate in Redis. The manual endpoint does use `default`. |
+| Redis TLS overlay cannot start as shipped | `docker-compose.tls.yml` | The `redis` service has no `./deploy/certs` mount. The Celery URLs also lack `ssl_cert_reqs`, which Celery's Redis result backend requires for `rediss://` (it raises `ValueError`), and the CA is not passed to Celery. |
+| Web UI Force OCR / Use LLM checkboxes have no effect | `web/static/js/main.js` | The upload sends only the file and the two formats. The server would reject `use_llm`. |
+| `use_llm=true` on `/api/v1/convert` returns HTTP 200 | `web/routes/conversion.py` (`_enqueue_v1_convert_job`) | With a Marker engine the intended 400 is lost when the error tuple is unpacked: the caller gets 200 with an `error` body, and the upload and a `PENDING` job that is never queued stay until cleanup (2 h). |
+| Surya model cache may not be writable on Kubernetes | `deploy/k8s/surya-vlm.yaml` | The pod runs as UID 1000 with an `emptyDir` at `/root/.cache/huggingface` (story M2.6, [archived](archive/MARKER_V2_UPGRADE.md)). |
 | Kubernetes keeps `surya-vlm` always-on | `deploy/k8s/surya-vlm.yaml` | The on-demand lifecycle (§7.3) is Compose-only: no controller or Docker socket on k8s. Scale-to-zero on k8s is deferred. |
 | `docker-socket-proxy` cannot scope start/stop to one container | `deploy/docker-socket-proxy/haproxy.cfg.template` | The allowlist forwards only `GET /_ping`, `GET /containers/json` and `POST /containers/{id}/start\|stop`, but a compromised controller could still stop or start any container on the host (availability only). Only the controller's `com.docker.compose.service=surya-vlm` label filter and the `internal: true` `control` network narrow this (ADR-002a). A rootless Docker daemon would remove the residual. |
 | Surya needs a GPU with at least 16 GB VRAM | `shared/surya_state.py` (`MIN_VRAM_GB`) | On smaller GPUs `surya_supported` is false and manual loads are rejected with 409. |
-| Cold start on the first Marker job after idle | `surya-controller`, `worker/warmup.py` | `on_demand` unloads `surya-vlm` after `SURYA_IDLE_TIMEOUT_MINUTES`; the next Marker job waits for a vLLM model load (about 3 minutes observed on an RTX 3090, bounded by `SURYA_COLD_START_TIMEOUT_SECONDS`). The worker's warmup probe logs `Inference server probe failed` warnings during this window; demoting them is tracked in bead DocuFlux-brf. |
+| Cold start on the first Marker job after idle | `surya-controller`, `worker/warmup.py` | `on_demand` unloads `surya-vlm` after `SURYA_IDLE_TIMEOUT_MINUTES`; the next Marker job waits for a vLLM model load (about 3 minutes observed on an RTX 3090, bounded by `SURYA_COLD_START_TIMEOUT_SECONDS`). The worker's warmup probe logs `Inference server probe failed` warnings during this window; these are expected. |
 | Redis TLS overlay incomplete | `docker-compose.tls.yml` | Covers `web`, `worker` and `beat` only. `worker-light` and `surya-controller` are not switched to `rediss://` and cannot reach the TLS-only Redis; the controller also builds its Redis clients without the CA settings. TLS is off in the base deployment. |
 | Marker jobs are serialized per GPU worker | `docker-compose.yml` (`worker`, concurrency 1) | Pandoc and maintenance no longer wait behind Marker (`worker-light`), but Marker jobs queue behind each other. |
 | SLM metadata sampled to `MAX_SLM_CONTEXT` (2,000 tokens) | `worker/tasks/metadata.py` | Long documents get a sampled excerpt, which limits title/summary quality. |
-| No documented `MASTER_ENCRYPTION_KEY` rotation procedure; no per-key API usage audit log | `shared/`, `web/routes/auth.py` | Not yet planned. |
+| No documented `MASTER_ENCRYPTION_KEY` rotation procedure | `shared/` | Not yet planned. |
+| Webhooks are not retried | `shared/job_metadata.py` | A failed POST is logged and dropped. |
 | Eventlet is in maintenance mode upstream | `web/` | See ADR-001 and PRD §10. |

@@ -13,7 +13,7 @@ Environment variables are managed via `docker-compose.yml`. For production, it i
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `SECRET_KEY` | Flask session secret. **Required**: the web app refuses to start without it, and in production the placeholders `change-me-in-production`, `insecure-default` and `dev-only` are rejected | none |
-| `MASTER_ENCRYPTION_KEY`, `CELERY_SIGNING_KEY` | Encryption-at-rest and Celery signing keys. Required when `FLASK_ENV=production` (the default); ephemeral keys are generated otherwise | none |
+| `MASTER_ENCRYPTION_KEY`, `CELERY_SIGNING_KEY` | Encryption master key (files are not yet encrypted at rest, see [ARCHITECTURE.md](ARCHITECTURE.md) §6.3) and Celery signing key. Required when `FLASK_ENV=production` (the default); ephemeral keys are generated otherwise | none |
 | `REDIS_PASSWORD`, `MCP_SECRET` | Redis `requirepass` and MCP bearer token, consumed by `docker-compose.yml` | none (set in `.env`) |
 | `MAX_CONTENT_LENGTH` | Max file upload size (Bytes), from `config.py` | `209715200` (200 MB) |
 | `OCR_MODE` | `on_demand` or `cpu_only` (see step 3) | `on_demand` |
@@ -204,14 +204,14 @@ docker start docuflux-cloudflare-tunnel-1
 
 ## Security Considerations
 - **Network**: The service listens on port `5000` by default. It is recommended to put this behind a reverse proxy (Nginx/Caddy) with SSL termination. The `docker-compose.cloudflare.yml` tunnel overlay was removed; if you use Cloudflare Tunnel, run `cloudflared` yourself (see `deploy/cloudflare/` and the deprecated [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md)). Set `SESSION_COOKIE_SECURE=true` and `BEHIND_PROXY=true` behind HTTPS.
-- **Redis transport**: Redis is on the internal Docker network only, password-protected, plaintext by default. For TLS use the opt-in `docker-compose.tls.yml` overlay (see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)); note it currently covers `web`, `worker` and `beat` but not `worker-light` or `surya-controller`.
+- **Redis transport**: Redis is on the internal Docker network only, password-protected, plaintext by default. For TLS use the opt-in `docker-compose.tls.yml` overlay (see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)); note it is incomplete and does not work as shipped.
 - **Docker socket**: only `docker-socket-proxy` mounts `/var/run/docker.sock` (read-only), on an isolated `internal: true` network shared with `surya-controller`. Its HAProxy allowlist forwards only list and start/stop calls; check it with `deploy/docker-socket-proxy/verify.sh`. It cannot be scoped to a single container, so treat a compromised controller as able to stop or start any container on the host.
 - **Data Retention**: Files are automatically cleaned up.
     - Success (Not Downloaded): 1 hour
     - Success (Downloaded): 10 minutes
     - Browser capture (Not Downloaded): 24 hours
     - Browser capture (Downloaded): 1 hour
-    - Failure: 5 minutes
+    - Failure: 5 minutes (browser capture: 1 hour; long PDF that can be resumed: 24 hours)
 - **Isolation**: The web and worker images run as a non-root `appuser`, the MCP server as `pwuser` and the controller as UID 10001; services drop all capabilities and set `no-new-privileges`.
 
 ## OSCAL Compliance

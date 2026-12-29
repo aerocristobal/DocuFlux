@@ -108,7 +108,7 @@ Every field of the `Settings` class in `config.py`, by environment variable. Nam
 | `SOCKETIO_ASYNC_MODE` | `eventlet` | `eventlet`, `gevent`, `threading` or `fork` |
 | `SOCKETIO_MESSAGE_QUEUE` | `REDIS_METADATA_URL` | SocketIO message queue |
 | `SOCKETIO_CORS_ALLOWED_ORIGINS` | `*` | SocketIO CORS origins |
-| `METRICS_PORT` | `9090` | Worker Prometheus metrics port |
+| `METRICS_PORT` | `9090` | Intended worker Prometheus port. Not currently used: the metrics server is never started |
 | `MCP_SERVER_URL` | `http://mcp-server:8080/execute` | Worker to MCP endpoint |
 
 ### Conversion engines
@@ -122,7 +122,7 @@ Every field of the `Settings` class in `config.py`, by environment variable. Nam
 | `HYBRID_QUALITY_THRESHOLD` | `60` | Minimum quality score (0-100) Pandoc output needs in `pdf_hybrid`, else fall back to Marker |
 | `EAGER_MARKER_WARMUP` | `false` | Build the Marker client artifact dict at worker start instead of on the first conversion |
 | `MAX_SLM_CONTEXT` | `2000` | SLM context window (tokens) before sampling |
-| `SLM_MODEL_PATH` | none | GGUF model path (default TinyLlama location when unset) |
+| `SLM_MODEL_PATH` | none | GGUF model path (default TinyLlama location when unset). The SLM does not yet run in the Celery worker, see [ARCHITECTURE.md](ARCHITECTURE.md) §9 |
 
 ### Browser capture
 

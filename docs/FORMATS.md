@@ -19,7 +19,7 @@ These formats can be uploaded for conversion:
 | LaTeX | `.tex` | Technical | `latex` | |
 | PDF (High Accuracy) | `.pdf` | Technical | `pdf_marker` | **AI-Powered**, input only. Uses deep learning (OCR/Layout) to extract markdown via the `surya-vlm` inference server. Needs an NVIDIA GPU with 16 GB+ VRAM; rejected with HTTP 409 when `OCR_MODE=cpu_only`. |
 | PDF (Hybrid) | `.pdf` | Technical | `pdf_hybrid` | Input only. Tries Pandoc first and falls back to Marker when the output quality score is below `HYBRID_QUALITY_THRESHOLD` (default 60). Marker-dependent, so also 409 in `cpu_only`. |
-| PDF (AI + SLM Refine) | `.pdf` | Technical | `pdf_marker_slm` | Input only. Marker followed by SLM refinement of OCR artifacts. Marker-dependent, so also 409 in `cpu_only`. |
+| PDF (AI + SLM Refine) | `.pdf` | Technical | `pdf_marker_slm` | Input only. Marker followed by SLM refinement of OCR artifacts (refinement is currently skipped, see [ARCHITECTURE.md](ARCHITECTURE.md) §9). Marker-dependent, so also 409 in `cpu_only`. |
 | PDF (OCR - CPU) | `.pdf` | Technical | `pdf_ocr` | Input only. Tesseract OCR for scanned PDFs on deployments without a suitable GPU; always available (runs on the light lane). |
 | AsciiDoc | `.adoc` | Technical | `asciidoc` | |
 | reStructuredText | `.rst` | Technical | `rst` | |

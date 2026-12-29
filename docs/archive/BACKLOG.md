@@ -1,3 +1,5 @@
+> **DEPRECATED 2026-12-28.** This backlog is no longer maintained: most stories shipped, and open work is tracked with `mote`. Stories the 2026-10-22 status table lists as open or unverified (2.2-2.4, 5.4-5.5, 6.1, 6.5, 6.6) have not been re-verified. Current limitations are in [ARCHITECTURE.md](../ARCHITECTURE.md#9-known-limitations-and-planned-evolution). Kept for history.
+
 # DocuFlux — Improvement Epic Backlog
 
 **Status:** Mostly shipped — see [Implementation status](#implementation-status) (verified against code at HEAD 92c3dae, 2026-10-22). The story bodies below are the original proposal text and are left unedited. · **Last updated:** 2026-10-22
@@ -49,7 +51,7 @@ Checked by inspecting the code at HEAD 92c3dae; "Shipped" means the story's head
 | 6.5 Streaming zip/storage | Not shipped | `download_zip` still builds `io.BytesIO()` (`web/routes/conversion.py`) |
 | 6.6 Status-poll efficiency + GPU release | Not shipped / partly obsolete | no ETag/Cache-Control found; per-task `empty_cache` is intentionally gone under marker 2 (see `worker/tasks/conversion.py` comment, [MARKER_V2_UPGRADE.md](MARKER_V2_UPGRADE.md) M2.7) |
 
-Not fully superseded (Epics 2.2-2.4, 5.4-5.5, 6.1, 6.5, 6.6 remain open or unverified), so this file stays in place rather than being archived.
+At the time of that check, Epics 2.2-2.4, 5.4-5.5, 6.1, 6.5 and 6.6 remained open or unverified.
 
 <a id="epic-1"></a>
 ## Epic 1 — Trustworthy PDF→Markdown Output `@conversion-quality` — **P0**

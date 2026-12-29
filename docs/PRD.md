@@ -1,7 +1,7 @@
 # DocuFlux — Product Requirements Document
 
-**Status:** Living document · **Last updated:** 2026-10-22
-**Related docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [BACKLOG.md](user-stories/BACKLOG.md) · [API.md](API.md) · [FORMATS.md](FORMATS.md) · [CONFIGURATION.md](CONFIGURATION.md) · [AI_INTEGRATION.md](AI_INTEGRATION.md)
+**Status:** Living document · **Last updated:** 2026-12-28
+**Related docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [API.md](API.md) · [FORMATS.md](FORMATS.md) · [CONFIGURATION.md](CONFIGURATION.md) · [AI_INTEGRATION.md](AI_INTEGRATION.md)
 
 ---
 
@@ -9,7 +9,7 @@
 
 ### 1.1 Pitch
 
-DocuFlux is a **self-hostable, privacy-first document conversion service**. It combines three conversion engines — Pandoc (universal, 20+ formats), Marker AI (deep-learning PDF→Markdown with layout awareness), and a local small language model (SLM) for metadata extraction — behind a REST API, a Material Design web UI, browser extensions for authenticated web capture, and a Model Context Protocol (MCP) server for AI-agent integration.
+DocuFlux is a **self-hostable, privacy-first document conversion service**. It combines three conversion engines — Pandoc (universal, 20+ formats), Marker AI (deep-learning PDF→Markdown with layout awareness), and a local small language model (SLM) for metadata extraction — behind a REST API, a Material Design web UI, and browser extensions for authenticated web capture. An internal Playwright automation service (`mcp-server`) is also deployed.
 
 ### 1.2 Problem Statement
 
@@ -22,7 +22,7 @@ DocuFlux solves all three: documents never leave the deployment, AI conversion r
 ### 1.3 Product Principles
 
 1. **Data never leaves the deployment.** No external API calls for conversion or metadata extraction. Models run locally (Marker, TinyLlama via llama-cpp-python).
-2. **Encrypted by default.** Files at rest use AES-256-GCM (`shared/encryption.py`); job metadata in Redis is encrypted (`shared/redis_encryption.py`).
+2. **Encrypted by default (not yet met).** The intent is AES-256-GCM for files and job metadata; the modules exist (`shared/encryption.py`, `shared/redis_encryption.py`) but nothing encrypts on write.
 3. **Degrades gracefully across hardware.** Full capability on a single NVIDIA GPU; CPU-only deployments retain Pandoc-based conversion (see §9 for the scanned-PDF gap).
 4. **Transient by design.** Outputs auto-expire (10 min after download / 1 hour undownloaded / 5 min for failures). DocuFlux is a converter, not a document store.
 5. **API-first.** Every UI action maps to a documented REST endpoint ([openapi.yaml](openapi.yaml)).
@@ -37,10 +37,10 @@ DocuFlux solves all three: documents never leave the deployment, AI conversion r
 |------|-----------|
 | High-fidelity document conversion, especially PDF→Markdown | Marker AI + hybrid Pandoc/Marker routing |
 | API-first automation | REST API v1, `dk_` API keys, webhooks, WebSocket progress |
-| Agent integration | MCP server (Playwright-backed vision capture), machine-readable API docs |
+| Agent integration | REST API and machine-readable API docs (`GET /api`) |
 | Authenticated web content capture | Chrome/Firefox extensions with batch session assembly |
 | Compliance-ready security posture | NIST SP 800-53 mappings in `oscal/` (component definition + SSP) |
-| Runs on commodity hardware | CPU and GPU Docker Compose profiles; Kubernetes manifests with HPA |
+| Runs on commodity hardware | CPU and GPU Docker Compose profiles, an Apple Silicon overlay, Kubernetes manifests with an autoscaled CPU worker |
 
 ### 2.2 Non-Goals
 
@@ -65,18 +65,18 @@ Runs DocuFlux on a homelab or small-org server via the base `docker-compose.yml`
 Calls `POST /api/v1/convert` from backend pipelines using `dk_`-prefixed API keys.
 
 - **Cares about:** predictable JSON contracts, webhook reliability, rate limits, error semantics, job latency.
-- **Pains (current):** API keys have no per-key usage audit trail (keys do expire: 90 days by default, `API_KEY_DEFAULT_TTL_DAYS`); degraded conversions complete as `completed-with-warnings` with a quality grade and reason codes in the API response.
+- **Pains (current):** key usage is visible only as `api_key_audit` log lines and `last_used_at` (keys expire after 90 days by default, `API_KEY_DEFAULT_TTL_DAYS`); degraded conversions complete as `completed-with-warnings` with a quality grade and reason codes in the API response.
 
 ### 3.3 Extension User "Eva"
 
-Uses the Chrome/Firefox extension (`extension-src/`) to capture authenticated web content (e.g., Percipio/Skillsoft readers) page-by-page into a single Markdown document.
+Uses the Chrome/Firefox extension (`extension-src/`) to capture authenticated web content (e.g., Kindle Cloud Reader, Percipio/Skillsoft readers) page-by-page into a single document.
 
 - **Cares about:** one-click capture, batch reliability across hundreds of pages, fidelity of the assembled document.
-- **Pains (current):** capture quality depends on Marker OCR of screenshots; no per-page quality feedback; sessions cap at 500 pages.
+- **Pains (current):** for pages that are pictures, capture quality depends on OCR of screenshots; no per-page quality feedback; sessions cap at 500 pages.
 
-### 3.4 Agent/MCP Consumer "Astra"
+### 3.4 Agent Consumer "Astra"
 
-An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) and the REST API for autonomous document acquisition and conversion, often feeding downstream RAG pipelines.
+An LLM agent using the REST API (described for agents at `GET /api`) to convert documents, often feeding downstream RAG pipelines.
 
 - **Cares about:** structured outputs, reliable tool contracts, metadata quality (title/summary/tags) for indexing.
 - **Pains (current):** SLM metadata is sampled to a 2,000-token window — long documents get poorer titles/summaries; engine availability depends on `OCR_MODE` and GPU VRAM (read-only `GET /api/v1/admin/surya` and `/api/v1/admin/ocr-settings` expose `mode` and `surya_supported`).
@@ -96,25 +96,24 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 ### 4.2 Ines: Key → Convert → Webhook → Download
 
 1. Admin issues a key: `POST /api/v1/auth/keys` (Bearer `ADMIN_API_SECRET`).
-2. Pipeline uploads: `POST /api/v1/convert` (multipart, `engine=pdf_hybrid`), receives `job_id`.
-3. Registers callback: `POST /api/v1/webhooks` with `job_id` + HTTPS URL (SSRF-validated).
+2. Pipeline uploads: `POST /api/v1/convert` (multipart, `engine=hybrid`), receives `job_id`.
+3. Registers callback: `POST /api/v1/webhooks` with `job_id` + URL (SSRF-validated).
 4. On completion, webhook fires with status + download URL; pipeline fetches `GET /api/v1/download/{job_id}`.
 5. Output auto-expires per retention policy.
 
 ### 4.3 Eva: Extension Capture
 
-1. Installs extension; configures DocuFlux server URL and API key in the popup.
-2. Opens a paywalled/authenticated reader; clicks "Capture Pages".
-3. Extension creates a capture session (`POST /api/v1/capture/sessions`), then streams pages (HTML + screenshot) in batches of 50.
-4. On "Finish", the worker assembles batches: screenshots → PDF → Marker (force-OCR) → merged Markdown with YAML front matter.
+1. Installs the extension. It finds a local server on port 5000 or 5080; another address is entered in the side panel. No API key is needed.
+2. Opens a paywalled/authenticated reader; chooses "Capture this page" or "Auto-capture".
+3. The extension creates a capture session (`POST /api/v1/capture/sessions`), then sends pages (text, images, screenshot) one at a time in capture order.
+4. Pages that are pictures are read by the chosen OCR engine (GPU: Marker; Basic: Tesseract). On "Finish" the worker assembles one document with YAML front matter.
 5. Eva downloads the assembled document.
 
-### 4.4 Astra: MCP Tool Call → Conversion → Metadata
+### 4.4 Astra: API Call → Conversion → Metadata
 
-1. Agent invokes an MCP tool; the MCP server drives Playwright to render and capture target content.
-2. Captured content enters the same capture/conversion pipeline.
-3. Worker runs Marker, then queues `tasks.extract_slm_metadata` — TinyLlama extracts title, summary, tags.
-4. Agent polls status, retrieves Markdown + metadata JSON for downstream indexing.
+1. Agent reads `GET /api` and submits a document with `POST /api/v1/convert`.
+2. Worker runs the conversion; after a Marker, hybrid or OCR job it queues `tasks.extract_slm_metadata` for title, summary and tags (currently skipped, see §9.2).
+3. Agent polls status and downloads the Markdown.
 
 ---
 
@@ -129,38 +128,38 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 ### 5.2 AI PDF→Markdown
 
 - **FR-2.0** `pdf_ocr`: CPU-only Tesseract OCR for scanned PDFs, size-routed like Pandoc (never the `gpu` queue). With `OCR_MODE=cpu_only` the Marker formats (`pdf_marker`, `pdf_hybrid`, `pdf_marker_slm`) are rejected with HTTP 409.
-- **FR-2.1** `pdf_marker`: Marker AI conversion with layout awareness, table detection, and image extraction. No page limit; PDFs are converted in 25-page batches, each bounded by `MARKER_TIME_LIMIT_SECONDS`; optional `force_ocr` and `use_llm` flags.
+- **FR-2.1** `pdf_marker`: Marker AI conversion with layout awareness, table detection, and image extraction. No page limit; PDFs are converted in 25-page batches, each bounded by `MARKER_TIME_LIMIT_SECONDS`; optional `force_ocr` and `include_images` (`use_llm` is rejected).
 - **FR-2.2** `pdf_hybrid`: try Pandoc first; if the Story 1.1 quality scorer rates the output below `HYBRID_QUALITY_THRESHOLD` (default 60), fall back to Marker.
 - **FR-2.3** `pdf_marker_slm`: Marker followed by SLM refinement of OCR artifacts in 600-word chunks.
 - **FR-2.4** Extracted images are written to an `images/` subdirectory with Markdown references rewritten accordingly; multi-file outputs are zipped on download.
 
 ### 5.3 Metadata Extraction (SLM)
 
-- **FR-3.1** After Marker/hybrid success, automatically extract title, summary, and tags via llama-cpp-python (TinyLlama-1.1B by default; configurable via `SLM_MODEL_PATH`).
-- **FR-3.2** Metadata is stored in job metadata and included in webhook payloads.
+- **FR-3.1** After Marker, hybrid or OCR success, automatically extract title, summary, and tags via llama-cpp-python (TinyLlama-1.1B by default; configurable via `SLM_MODEL_PATH`).
+- **FR-3.2** Metadata is stored in job metadata and returned by the status endpoint as `slm_metadata`.
 - **Known limitation:** context is sampled down to 2,000 tokens (`MAX_SLM_CONTEXT`).
 
 ### 5.4 Browser Capture Pipeline
 
-- **FR-4.1** Session lifecycle: create → add pages (≤500/session, batches of 50) → finish → assembled document. Session TTL 24 h.
-- **FR-4.2** Each page carries URL, title, text, HTML, and a base64 screenshot; assembly converts screenshot batches to PDF and runs Marker with forced OCR.
+- **FR-4.1** Session lifecycle: create → add pages (≤500/session) → finish → assembled document; pages can be removed. Session TTL 24 h.
+- **FR-4.2** Each page carries URL, title, text and images (a base64 data URL or an uploaded reference). Pages under 50 characters of text with a screenshot are read by OCR (`ocr_engine`: `auto`, `gpu`, `basic`), in batches of 8 pages on the GPU, else 50.
 - **FR-4.3** CORS restricted to `chrome-extension://` and `moz-extension://` origins on capture endpoints only.
 
-### 5.5 MCP Server
+### 5.5 Playwright Automation Service (`mcp-server`)
 
-- **FR-5.1** Internal Node.js service (port 8080) exposing Playwright-driven browser actions, authenticated by `MCP_SECRET` bearer token; reachable only from the worker on the internal network.
+- **FR-5.1** Internal Node.js service (port 8080) exposing Playwright-driven browser actions, authenticated by `MCP_SECRET` bearer token; reachable only from the workers on the internal network. No web route currently queues a task that uses it.
 
 ### 5.6 Job Lifecycle
 
-- **FR-6.1** Every conversion is an async job (UUID v4) with statuses queued → in_progress → completed/failed, progress percentage, and stage description.
+- **FR-6.1** Every conversion is an async job (UUID v4) with statuses PENDING → PROCESSING → SUCCESS/FAILURE, or REVOKED, progress percentage, and stage description.
 - **FR-6.2** Real-time updates via Flask-SocketIO; polling via `GET /api/v1/status/{job_id}`.
-- **FR-6.3** Webhooks: registered per-job, fired on completion/failure, 3 retries, SSRF-guarded URL validation, optional HTTPS enforcement (`WEBHOOK_REQUIRE_HTTPS`).
-- **FR-6.4** Retention: outputs deleted 10 min after download, 1 h if never downloaded, 5 min after failure (Celery Beat, `worker/tasks/maintenance.py`).
+- **FR-6.3** Webhooks: registered per-job, fired once on completion/failure (no retries), SSRF-guarded URL validation, optional HTTPS enforcement (`WEBHOOK_REQUIRE_HTTPS`).
+- **FR-6.4** Retention: outputs deleted 10 min after download, 1 h if never downloaded, 5 min after failure; longer for browser captures and resumable PDFs (Celery Beat, `worker/tasks/maintenance.py`).
 - **FR-6.5** Permanently failed tasks land in a Redis dead-letter queue (`dlq:tasks`).
 
 ### 5.7 Administration
 
-- **FR-7.1** API key management: create/revoke `dk_` keys via `/api/v1/auth/keys` (admin bearer auth); keys stored hashed (`shared/key_manager.py`).
+- **FR-7.1** API key management: create/revoke `dk_` keys via `/api/v1/auth/keys` (admin bearer auth); keys stored in Redis as `apikey:<key>`.
 - **FR-7.2** Configuration via Pydantic Settings (`config.py`): env vars → `.env` → Docker secrets, with `SecretStr` for sensitive values.
 - **FR-7.3** Health endpoints: `/healthz` (liveness), `/readyz` (readiness), `/api/health` (detailed: Redis, disk, GPU, workers, model cache).
 - **FR-7.4** Surya lifecycle (Compose): `OCR_MODE=on_demand` (default) starts `surya-vlm` for Marker jobs and unloads it after `SURYA_IDLE_TIMEOUT_MINUTES` (default 15) idle; admins can load/unload manually (`POST /api/v1/admin/surya`, `ADMIN_API_SECRET` bearer) and change mode/timeout at runtime (`PUT /api/v1/admin/ocr-settings`). See [ARCHITECTURE.md](ARCHITECTURE.md) §7.3.
@@ -174,7 +173,7 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 | Metric | Target | Current state |
 |--------|--------|---------------|
 | Pandoc conversion (typical doc) | < 30 s | Met; 500 s subprocess timeout |
-| Marker PDF→Markdown | < 20 min hard limit | 1200 s task limit; throughput unmeasured (Backlog 6.1) |
+| Marker PDF→Markdown | < 20 min hard limit | 1200 s task limit; throughput unmeasured |
 | Time-to-first-conversion (cold worker) | < 60 s | Met when `surya-vlm` is already running: workers attach in ~1 s (benchmark: 0.8 s vs 72 s model load on v1). After an idle unload (`on_demand`) the first Marker job pays a vLLM cold start of about 3 minutes (limit `SURYA_COLD_START_TIMEOUT_SECONDS`, default 600) |
 | Status endpoint latency | p95 < 200 ms | Per `tests/load/locustfile.py` SLA |
 | Conversion request handling | p95 < 2 s (enqueue) | Per locustfile SLA |
@@ -183,17 +182,17 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 
 ### 6.2 Security & Privacy
 
-- AES-256-GCM encryption at rest for uploads, outputs, and Redis job metadata.
+- AES-256-GCM encryption at rest for uploads, outputs, and Redis job metadata. **Not met:** nothing is encrypted on write.
 - No outbound calls during conversion (model weights fetched at build/startup only).
 - Non-root containers, dropped capabilities, `no-new-privileges`, noexec tmpfs.
 - CSRF protection, rate limiting (1000/day, 200/hour defaults; `CONVERT_RATE_LIMIT` `200 per hour` on conversion endpoints), SSRF guards on webhooks.
 - The Docker socket is reachable only by `docker-socket-proxy`, which forwards a minimal allowlist (list containers, start/stop) on an isolated `control` network.
-- **Known gaps:** Redis TLS is an opt-in overlay that does not yet cover `worker-light` or `surya-controller`; no per-key API usage audit log; the socket proxy cannot scope start/stop to a single container (see [ARCHITECTURE.md](ARCHITECTURE.md) §9).
+- **Known gaps:** Redis TLS is an opt-in overlay that does not work as shipped; nothing encrypted at rest; the socket proxy cannot scope start/stop to a single container (see [ARCHITECTURE.md](ARCHITECTURE.md) §9).
 
 ### 6.3 Deployability
 
 - Docker Compose: base (GPU topology), `cpu` overlay (≤3 GB image, no Marker, no Surya services), `gpu` overlay (CUDA 13.5.1, ~15 GB), `tls` overlay (opt-in Redis TLS).
-- Kubernetes: namespace, Redis StatefulSet, web/worker Deployments with HPA (1–10 replicas), NetworkPolicies (`deploy/k8s/`).
+- Kubernetes: namespace, Redis Deployment, web Deployment (2 replicas), CPU (autoscaled 1–10) and GPU workers, beat, NetworkPolicies (`deploy/k8s/`). The manifests are not validated in CI.
 - HTTPS ingress is operator-managed (reverse proxy or Cloudflare Tunnel run outside Compose; the Compose tunnel overlay was removed).
 
 ### 6.4 Compliance
@@ -202,7 +201,7 @@ An LLM agent using the MCP server (`mcp_server/server.js`, Playwright-backed) an
 
 ### 6.5 Observability
 
-- Prometheus metrics: conversion counts/durations/failures by format, GPU utilization, queue depth (`worker/metrics.py`); Grafana dashboard ([grafana-dashboard.json](grafana-dashboard.json)); alert rules ([ALERTING.md](ALERTING.md)).
+- Prometheus metrics: conversion counts/durations/failures by format, GPU utilization, queue depth (defined in `worker/metrics.py`, not currently served); HTTP metrics on the web `/metrics`; Grafana dashboard ([grafana-dashboard.json](grafana-dashboard.json)); alert rules ([ALERTING.md](ALERTING.md)).
 - Structured JSON logging in the web tier (with request-ID correlation) and the worker tier (`shared/logging_config.py`).
 
 ---
@@ -222,7 +221,7 @@ A conversion is *good* when the output preserves: readable body text (no garbage
 | Conversion success rate | completed / (completed + failed) | Trackable via `docuflux_conversion_total` | > 98% |
 | Silent-degradation rate | jobs marked completed whose output scores "poor" | Measurable since Epic 1 (quality grade in job metadata); baseline not yet recorded | < 2% |
 | Scanned-PDF support on CPU | scanned PDFs producing readable output on CPU profile | Tesseract `pdf_ocr` shipped; coverage not yet measured | > 90% |
-| p95 job latency by engine | enqueue → completed | Unmeasured (needs Backlog 6.1) | Establish, then improve |
+| p95 job latency by engine | enqueue → completed | Unmeasured | Establish, then improve |
 | Capture session success rate | sessions assembled without page loss | Untracked | > 99% |
 | Security gate coverage | CI gates: lint, SAST, container scan, SBOM | CI runs Bandit (SAST) and generates an SBOM; lint/container-scan status not re-verified | 4 of 4 |
 
@@ -240,12 +239,12 @@ A conversion is *good* when the output preserves: readable body text (no garbage
 | CPU OCR (Tesseract, `pdf_ocr`) and `OCR_MODE` | ✅ Shipped |
 | On-demand Surya lifecycle (Compose) | ✅ Shipped (`surya-controller` + hardened `docker-socket-proxy`) |
 | Light-lane worker (`worker-light`) | ✅ Shipped |
-| SLM metadata extraction | ✅ Shipped (sampled to a 2,000-token window) |
+| SLM metadata extraction | ⚠️ Built, not running (model not loaded in the Celery worker) |
 | Browser extension capture | ✅ Shipped |
-| MCP server (Playwright) | ✅ Shipped |
+| Playwright automation service | ✅ Deployed; not used by any web route |
 | API keys, webhooks, WebSocket progress | ✅ Shipped |
-| Encryption at rest | ✅ Shipped |
-| Prometheus/Grafana observability | ✅ Shipped (structured JSON logs in web and worker) |
+| Encryption at rest | ⚠️ Modules built, not applied |
+| Prometheus/Grafana observability | ⚠️ JSON logs and web HTTP metrics shipped; worker metrics not served |
 | K8s + Compose deployment | ✅ Shipped |
 
 ### 9.2 Known Limitations
@@ -257,10 +256,11 @@ A conversion is *good* when the output preserves: readable body text (no garbage
 5. **SLM metadata sampled** to 2,000 tokens.
 6. **Redis TLS** is an opt-in overlay that does not yet cover `worker-light` or `surya-controller`.
 7. **Socket proxy scope** — `docker-socket-proxy` cannot restrict start/stop to one container (availability risk only; see [ARCHITECTURE.md](ARCHITECTURE.md) §9).
+8. **Gaps between intent and code** — no encryption at rest, worker metrics not served, SLM not loaded in the Celery worker, web UI OCR checkboxes not sent, webhooks not retried. See [ARCHITECTURE.md](ARCHITECTURE.md) §9.
 
 ### 9.3 Roadmap
 
-The prioritized improvement backlog — 6 epics, 31 stories across conversion quality, OCR capability, reliability, hardening, supply-chain, and performance — lives in **[BACKLOG.md](user-stories/BACKLOG.md)** (many stories have since shipped; the document's own status header may lag). The on-demand Surya epic is documented in [ARCHITECTURE.md](ARCHITECTURE.md) §7.3.
+Open work is tracked with `mote` (`mote ls --ready`). The original six-epic improvement backlog has mostly shipped and is archived at [archive/BACKLOG.md](archive/BACKLOG.md). The on-demand Surya lifecycle is documented in [ARCHITECTURE.md](ARCHITECTURE.md) §7.3.
 
 ---
 

@@ -12,8 +12,9 @@ Works on stable Firefox, Developer Edition, ESR, and Nightly. Requires `sudo`.
 **Step 1 — Build the extension**
 
 ```bash
-# Install web-ext once
+# Install web-ext once, and the extension's dependencies
 npm install -g web-ext
+npm ci --prefix extension-src
 
 # Build the .xpi
 ./scripts/build-extensions.sh
@@ -50,7 +51,7 @@ Does **not** work on stable Firefox release.
 ```bash
 # Find your profile folder: open about:profiles in Firefox,
 # click "Open Folder" next to Root Directory for your active profile.
-cp extension-firefox/user.js /path/to/your/firefox/profile/
+cp docs/firefox-user.js /path/to/your/firefox/profile/user.js
 ```
 
 **Step 2 — Restart Firefox**
@@ -59,7 +60,7 @@ cp extension-firefox/user.js /path/to/your/firefox/profile/
 
 ```bash
 ./scripts/build-extensions.sh
-# Drag extension-firefox/dist/docuflux_capture.xpi onto the Firefox window
+# Drag dist/firefox/web-ext-artifacts/docuflux_capture.xpi onto the Firefox window
 ```
 
 The extension installs permanently and survives restarts.

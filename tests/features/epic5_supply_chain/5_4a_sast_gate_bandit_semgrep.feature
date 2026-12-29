@@ -1,6 +1,6 @@
 # Story 5.4a — SAST gate (bandit/semgrep)
 # Epic 5 · Priority P1 · Status: ready
-# Source: docs/BACKLOG.md (Story 5.4a)
+# Source: docs/archive/BACKLOG.md (Story 5.4a)
 # Generated from kanban card on 2026-06-13. Acceptance criteria — implement step defs to run.
 
 @epic5_supply_chain @story_5_4a @p1
