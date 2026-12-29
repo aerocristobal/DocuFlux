@@ -1,5 +1,6 @@
 # DocuFlux
 
+[![CI](https://github.com/aerocristobal/DocuFlux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aerocristobal/DocuFlux/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 Containerized document conversion service combining **Pandoc** (universal converter), **Marker AI** (deep learning PDF), and a local **SLM** for intelligent metadata extraction — all behind a modern Material Design UI and a full REST API.
