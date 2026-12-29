@@ -118,7 +118,7 @@ just restart into it.
 
 | Change | Effect |
 |---|---|
-| GPU base image is CUDA 13.3 | A GPU host needs a driver that supports CUDA 13.3 or higher. Check the "CUDA Version" that `nvidia-smi` reports **before** upgrading |
+| GPU base image is CUDA 13.5 | A GPU host needs a driver that supports CUDA 13.5 or higher, including hosts already on the earlier 26.04 images (CUDA 13.3). Check the "CUDA Version" that `nvidia-smi` reports **before** upgrading |
 | Python 3.15, `torch` 2.16.0 | All images must be rebuilt; anything added on top of the old images needs rebuilding too |
 | Pandoc 3.7 (was 2.9) | Most text outputs differ in formatting. GFM inline math is written as ``$`…`$`` |
 | `appuser` is fixed at UID and GID 999 | No action if you upgrade from a 22.04 install. See below if you ran an earlier 26.04 build |
