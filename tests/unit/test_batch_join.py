@@ -2,7 +2,7 @@
 
 import pytest
 
-from batch_join import join_parts, relevel_headings
+from batch_join import join_parts, relevel_headings, unlink_dangling
 
 TABLE = '| Role | Duty |\n|------|------|\n| Owner | Decides |'
 
@@ -86,3 +86,27 @@ def test_headings_read_by_ocr_keep_their_level():
     texts, changed = relevel_headings(['### Scanned'], [_meta('surya', ('Scanned', 40))], _by_size)
 
     assert (texts, changed) == (['### Scanned'], 0)
+
+
+def test_a_link_with_no_anchor_is_left_as_its_text():
+    text = ('<span id="page-3-0"></span>## Scope\n\n'
+            'See [the scope](#page-3-0), [note \\[2\\]](#page-9-1) and [<i>Annex</i>](#page-12-0).\n\n'
+            '| <a href="#page-3-0">kept</a> | <a href="#page-9-1">gone</a> |\n\n'
+            '[site](https://example.org/#page-1)')
+
+    result, count = unlink_dangling(text)
+
+    assert count == 3
+    assert result == ('<span id="page-3-0"></span>## Scope\n\n'
+                      'See [the scope](#page-3-0), note \\[2\\] and <i>Annex</i>.\n\n'
+                      '| <a href="#page-3-0">kept</a> | gone |\n\n'
+                      '[site](https://example.org/#page-1)')
+
+
+def test_an_anchor_does_not_stop_a_split_paragraph_from_merging():
+    text, findings = _join('<span id="page-1-0"></span>The owner decides what the',
+                           '<span id="page-25-0"></span>steward curates.')
+
+    assert text == ('<span id="page-1-0"></span>The owner decides what the '
+                    '<span id="page-25-0"></span>steward curates.\n')
+    assert findings == [{'page': 26, 'note': 'paragraph merged'}]

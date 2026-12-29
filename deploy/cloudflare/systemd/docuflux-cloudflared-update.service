@@ -1,0 +1,7 @@
+[Unit]
+Description=Upgrade the DocuFlux cloudflared connector when idle
+
+[Service]
+Type=oneshot
+# %h is the home directory; change the path if the checkout is elsewhere.
+ExecStart=/usr/bin/python3 -I %h/projects/DocuFlux/scripts/update-cloudflared.py

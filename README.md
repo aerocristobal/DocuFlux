@@ -102,6 +102,8 @@ docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up -d
 docker-compose -f docker-compose.yml -f docker-compose.tls.yml up -d
 ```
 
+> **Upgrading an existing install?** The move to Ubuntu 26.04 and Python 3.15 workers is a **breaking upgrade**. GPU hosts need a CUDA 13.3 driver, and some installs must change file ownership. Read [Upgrading](docs/DEPLOYMENT.md#upgrading) first.
+
 Open `http://localhost:5000`. For HTTPS via Cloudflare Tunnel, run `deploy/cloudflare/setup.sh` (the former `docker-compose.cloudflare.yml` overlay was removed; see the [archived setup guide](docs/archive/CLOUDFLARE_TUNNEL_SETUP.md), deprecated).
 
 With the default `OCR_MODE=on_demand`, `surya-vlm` is **not** running at idle (an `exited` container is normal): `surya-controller` starts it when a Marker job needs it (allow a few minutes of cold start while the Surya OCR weights load) and stops it after an idle timeout.
