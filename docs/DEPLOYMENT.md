@@ -159,6 +159,49 @@ docker compose -f docker-compose.yml -f docker-compose.mac.yml run --rm --no-dep
 Kubernetes: `deploy/k8s` sets `runAsUser` for the web and worker pods, which
 overrides the image's UID, so no ownership change is needed there.
 
+## Keeping cloudflared up to date
+
+`scripts/update-cloudflared.py` upgrades a `cloudflared` container that you
+started yourself with `docker run`. It runs on the Docker host, not in a
+container.
+
+- It pulls `cloudflare/cloudflared:latest` at most once every 15 days.
+- When a newer image is waiting, it upgrades only if no job is queued or running
+  and both workers answer. Otherwise it tries again on the next run. Page views
+  and downloads do not count as jobs.
+- The new connector starts next to the old one, with the same network, user,
+  limits, environment and command. The old one is stopped once the new one has
+  registered, and kept as `<name>-old` until the next upgrade.
+- If the new connector does not register, the old one stays and that release is
+  not tried again.
+- It refuses a container managed by Compose, or one with settings it would not
+  carry over (published ports, capabilities and the like).
+
+On a Linux host with systemd, as a user who can run `docker`:
+
+```bash
+python3 scripts/update-cloudflared.py --dry-run --force-check   # changes no container
+mkdir -p ~/.config/systemd/user
+cp deploy/cloudflare/systemd/* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now docuflux-cloudflared-update.timer
+loginctl enable-linger "$USER"   # keep the timer running after you log out
+journalctl --user -u docuflux-cloudflared-update   # what it did
+```
+
+The service file expects the checkout in `~/projects/DocuFlux`. Use
+`--container` and `--project` if your names differ from
+`docuflux-cloudflare-tunnel-1` and `docuflux`.
+
+To roll back an upgrade, disable the timer first, or it will upgrade again:
+
+```bash
+systemctl --user disable --now docuflux-cloudflared-update.timer
+docker rm -f docuflux-cloudflare-tunnel-1
+docker rename docuflux-cloudflare-tunnel-1-old docuflux-cloudflare-tunnel-1
+docker start docuflux-cloudflare-tunnel-1
+```
+
 ## Security Considerations
 - **Network**: The service listens on port `5000` by default. It is recommended to put this behind a reverse proxy (Nginx/Caddy) with SSL termination. The `docker-compose.cloudflare.yml` tunnel overlay was removed; if you use Cloudflare Tunnel, run `cloudflared` yourself (see `deploy/cloudflare/` and the deprecated [archive/CLOUDFLARE_TUNNEL_SETUP.md](archive/CLOUDFLARE_TUNNEL_SETUP.md)). Set `SESSION_COOKIE_SECURE=true` and `BEHIND_PROXY=true` behind HTTPS.
 - **Redis transport**: Redis is on the internal Docker network only, password-protected, plaintext by default. For TLS use the opt-in `docker-compose.tls.yml` overlay (see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md)); note it currently covers `web`, `worker` and `beat` but not `worker-light` or `surya-controller`.

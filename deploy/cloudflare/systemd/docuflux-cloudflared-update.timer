@@ -1,0 +1,12 @@
+[Unit]
+Description=Hourly run of the cloudflared updater
+
+[Timer]
+# Hourly so a deferred upgrade is retried soon. The script itself pulls only
+# every 15 days.
+OnCalendar=hourly
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
