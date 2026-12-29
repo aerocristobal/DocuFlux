@@ -7,8 +7,9 @@ info:
     SLM metadata extraction.
 
     ## Authentication
-    All `/api/v1/` endpoints (except `/api/v1/formats` and `/api/v1/status`) require
-    an API key passed via the `X-API-Key` header.
+    Conversion, download, metadata-extraction and webhook endpoints require an API key
+    passed via the `X-API-Key` header. Status, formats, capture and the read-only
+    Surya/OCR-settings endpoints are open (see each operation's `security`).
 
     Generate a key with `POST /api/v1/auth/keys`.
 
@@ -479,17 +480,17 @@ paths:
                   example: pdf
                 engine:
                   type: string
-                  enum: [pandoc, marker]
+                  enum: [pandoc, marker, hybrid, marker_slm, ocr]
                   default: pandoc
-                  description: Conversion engine. Use `marker` for high-accuracy PDF→Markdown.
+                  description: Conversion engine. All but `pandoc` apply to PDF input. `marker` is high-accuracy AI, `hybrid` tries Pandoc first, `marker_slm` adds SLM refinement, `ocr` is Tesseract.
                 force_ocr:
                   type: boolean
                   default: false
                   description: Force OCR on every page (Marker only)
-                use_llm:
+                include_images:
                   type: boolean
-                  default: false
-                  description: Use LLM post-processing (Marker only)
+                  default: true
+                  description: Keep extracted images (Marker engines only)
       responses:
         '202':
           description: Job queued
@@ -503,7 +504,8 @@ paths:
                   status_url: {type: string, example: /api/v1/status/3fa85f64-...}
                   created_at: {type: string, format: date-time}
         '400': {description: Missing file or to_format}
-        '401': {description: Missing or invalid API key}
+        '401': {description: Missing or expired API key}
+        '403': {description: Invalid or revoked API key}
         '409': {description: "OCR mode is cpu_only: AI (Marker) engine disabled"}
         '422': {description: Unsupported format or engine}
         '507': {description: Server disk full}
@@ -625,7 +627,9 @@ paths:
         The job must have a Markdown output file. Extraction runs asynchronously;
         poll `/api/v1/status/{job_id}` for `slm_metadata.status`.
 
-        SLM also runs automatically after every successful Marker conversion.
+        Extraction is also queued after successful Marker, hybrid and OCR conversions.
+        Known issue: it does not currently produce output (the automatic task is
+        never consumed and a manual one is SKIPPED); see docs/ARCHITECTURE.md.
       tags: [SLM Metadata]
       parameters:
         - {$ref: '#/components/parameters/JobIdPath'}
@@ -666,6 +670,9 @@ paths:
                   type: string
                   maxLength: 100
                   example: My CI integration
+                expires_in_days:
+                  type: number
+                  description: Key lifetime; defaults to API_KEY_DEFAULT_TTL_DAYS (90)
       responses:
         '201':
           description: API key created
@@ -679,6 +686,8 @@ paths:
                     example: dk_abc123...
                   created_at: {type: string}
                   label: {type: string}
+                  expires_at: {type: string}
+        '400': {description: expires_in_days is not a positive number}
         '401': {description: 'Missing admin authentication, or Authorization header not in ''Bearer <secret>'' form'}
         '403': {description: Invalid admin secret}
         '429': {description: Rate limit exceeded (10/hour)}
@@ -717,7 +726,9 @@ paths:
       summary: Register job webhook
       description: |
         Register a URL to receive a POST notification when the job reaches
-        `SUCCESS` or `FAILURE`. The payload mirrors the `/api/v1/status` response.
+        `SUCCESS` or `FAILURE`. The payload is `job_id`, `status`, `timestamp`, plus
+        `download_url` and `quality` on success or `error` on failure. It is sent
+        once, with no retries.
         Rate limit 60/hour.
       tags: [Webhooks]
       requestBody:

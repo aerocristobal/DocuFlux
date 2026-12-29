@@ -28,6 +28,12 @@ This automatically detects GPU availability and builds the appropriate image.
 - Includes: PyTorch CPU-only, no Marker dependencies
 - Requires: No special hardware
 
+**Apple Silicon:**
+```bash
+./scripts/run-mac.sh
+```
+Builds the worker without CUDA (`BUILD_GPU=metal`, `requirements-metal.txt`) and runs the OCR model on the Mac's GPU. See [DEPLOYMENT.md](docs/DEPLOYMENT.md#apple-silicon-macs).
+
 ## Deployment Profiles
 
 ### GPU Profile (Default)
@@ -88,6 +94,7 @@ docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up
 │   ├── Dockerfile            # Conditional multi-stage build
 │   ├── requirements-true.txt   # GPU dependencies (BUILD_GPU=true)
 │   ├── requirements-false.txt  # CPU-only dependencies (BUILD_GPU=false)
+│   ├── requirements-metal.txt  # Apple Silicon dependencies (BUILD_GPU=metal)
 │   ├── warmup.py             # GPU detection, SLM eager load, inference-server probe
 │   └── tasks/                # Celery task package (capture, conversion, maintenance, metadata, surya_lifecycle)
 ├── surya-controller/         # On-demand start/stop controller for surya-vlm
@@ -95,6 +102,7 @@ docker-compose -f docker-compose.yml -f docker-compose.cpu.yml up
 ├── docker-compose.yml        # Base configuration
 ├── docker-compose.gpu.yml    # GPU profile overrides
 ├── docker-compose.cpu.yml    # CPU profile overrides
+├── docker-compose.mac.yml    # Apple Silicon overlay
 └── docker-compose.tls.yml    # Redis TLS overlay
 ```
 
@@ -144,6 +152,7 @@ ls worker/requirements-*.txt
 # Should show:
 # worker/requirements-true.txt
 # worker/requirements-false.txt
+# worker/requirements-metal.txt
 ```
 
 ### Worker Memory Issues
@@ -211,14 +220,6 @@ strategy:
     profile: [gpu, cpu]
 ```
 
-## Epics Implemented
-
-- **Epic 21.1:** Build-time GPU Detection (conditional Docker builds)
-- **Epic 21.2:** Runtime GPU Detection (already implemented)
-- **Epic 21.3:** Docker Compose Profiles (GPU/CPU deployment modes)
-- **Epic 21.4:** Memory Footprint Reduction (lazy loading + cleanup)
-- **Epic 21.13:** GPU/CPU Visual Indicator (already implemented)
-
 ---
 
-For questions or issues, see [GitHub Issues](https://github.com/your-repo/pandoc-web/issues)
+For questions or issues, see [GitHub Issues](https://github.com/aerocristobal/DocuFlux/issues)

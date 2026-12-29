@@ -16,11 +16,15 @@ Browser → Flask (5000) → Redis → Celery Worker → Pandoc / Marker AI / SL
 | **surya-vlm** | Shared Surya VLM inference server (vLLM, port 8000 internal); started/stopped on demand |
 | **surya-controller** | Starts/stops `surya-vlm` from desired state in Redis (`OCR_MODE`, idle unload, admin load/unload) |
 | **docker-socket-proxy** | Allowlist-only Docker API proxy on the isolated `control` network, used only by `surya-controller` |
-| **mcp-server** | Playwright server for vision-based and agentic extraction (port 8080 internal) |
+| **mcp-server** | Playwright automation service for worker tasks (port 8080 internal) |
 | **redis** | Celery broker + job metadata store |
 | **beat** | Celery Beat scheduler for cleanup and metrics |
 
-Shared modules live in `shared/` (encryption, storage, key management, formats, secrets, Surya lifecycle state). Compose files: `docker-compose.yml` plus `cpu`, `gpu` and `tls` overlays. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (§7.3, ADR-002a) for the on-demand Surya lifecycle (`OCR_MODE`).
+Shared modules live in `shared/` (encryption, storage, key management, formats, secrets, Surya lifecycle state). Compose files: `docker-compose.yml` plus `cpu`, `gpu`, `tls` and `mac` overlays. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (§7.3, ADR-002a) for the on-demand Surya lifecycle (`OCR_MODE`).
+
+## Task Tracking
+
+Planning and tasks are tracked with `mote` (see [AGENTS.md](AGENTS.md)). Bug reports and requests from outside the project are welcome as GitHub issues.
 
 ## Development Setup
 
@@ -126,11 +130,11 @@ docuflux/
 │   └── templates/          # Material Design 3 UI
 ├── worker/
 │   ├── tasks/              # Celery tasks (capture, conversion, maintenance, metadata, surya_lifecycle)
-│   ├── warmup.py           # GPU detection + SLM eager load
+│   ├── warmup.py           # GPU detection, inference-server probe, health server
 │   └── metrics.py          # Prometheus metrics
 ├── shared/                 # Shared modules (encryption, storage, formats, config, keys, secrets)
 ├── extension-src/          # Chrome/Firefox browser extension source
-├── mcp_server/             # Playwright MCP server for vision extraction
+├── mcp_server/             # Playwright automation service
 ├── surya-controller/       # On-demand start/stop controller for surya-vlm
 ├── oscal/                  # NIST SP 800-53 compliance artifacts
 ├── deploy/                 # Infrastructure configs
@@ -142,9 +146,13 @@ docuflux/
 ├── tests/
 │   ├── unit/               # Pytest unit tests
 │   ├── integration/        # E2E + encryption pipeline tests
+│   ├── features/           # BDD specs
+│   ├── characterization/   # Behaviour-pinning tests
+│   ├── ui/                 # Web UI workflow tests
 │   └── load/locustfile.py  # Locust load tests
-├── scripts/build.sh        # Build wrapper (auto/gpu/cpu)
-└── docker-compose*.yml     # 4 Compose files (base + gpu/cpu/tls overlays)
+├── docs/                   # Documentation (deprecated files in docs/archive/)
+├── scripts/                # build.sh, run-mac.sh, certificate and extension helpers
+└── docker-compose*.yml     # 5 Compose files (base + gpu/cpu/tls/mac overlays)
 ```
 
 ## Code Style

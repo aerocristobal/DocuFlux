@@ -18,10 +18,10 @@ Source of truth for the web UI. Backend changes must not break the behaviors doc
 1. User drags file onto drop zone (`#drop-zone`) or clicks to open file picker (`input#file`)
 2. Drop zone shows filename(s); "From Format" auto-detects from file extension
 3. User selects "From Format" (`#from_format`) → "To Format" (`#to_format`) enables with compatible options
-4. If `from_format === 'pdf_marker'`: Marker options panel (`#marker-options`) appears with Force OCR and Use LLM checkboxes
+4. If `from_format === 'pdf_marker'`: Marker options panel (`#marker-options`) appears with Force OCR and Use LLM checkboxes. Known issue: `main.js` does not add either value to the request, so they have no effect
 5. User clicks "Convert Now" (`#convert-btn`)
 6. Submit progress bar (`#submit-progress`) appears; button disables
-7. `POST /convert` sends `FormData` with CSRF token
+7. `POST /convert` sends `FormData` (`file`, `from_format`, `to_format`) with CSRF token
 8. On success: "Submitted!" alert, form clears, `fetchJobs()` called
 9. On error: error alert with server message
 10. On network error: "Network error" alert
@@ -118,7 +118,7 @@ PENDING → PROCESSING → SUCCESS
 
 | Endpoint | Method | Body | Expected Response |
 |----------|--------|------|-------------------|
-| `POST /convert` | POST | `multipart/form-data` (file, from_format, to_format, force_ocr?, use_llm?) | `{job_ids: [...], status: 'queued'}` |
+| `POST /convert` | POST | `multipart/form-data` (file, from_format, to_format; the server also accepts force_ocr=on, which the UI does not send, and rejects use_llm) | `{job_ids: [...], status: 'queued'}` |
 
 **Critical contract**: The submitted job MUST appear in `/api/jobs` on the next poll. This requires the job to be added to both `job:{id}` Redis hash AND `history:{session_id}` Redis list.
 

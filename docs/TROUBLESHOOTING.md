@@ -74,7 +74,7 @@
 
 ### 10. First Marker job after idle is slow (Surya cold start) and logs "Inference server probe failed"
 **Symptom**: The job sits at "Starting AI engine" for about 3 minutes (observed on an RTX 3090). The worker log repeats `Inference server probe failed (...)` warnings every 10 seconds (name resolution error, then connection refused) until vLLM becomes healthy.
-**Cause**: The controller is starting `surya-vlm` and vLLM must load the model; the worker's warmup probe warns while the server is not yet answering. The warnings are harmless noise during a normal start (tracked as bead DocuFlux-brf).
+**Cause**: The controller is starting `surya-vlm` and vLLM must load the model; the worker's warmup probe warns while the server is not yet answering. The warnings are harmless noise during a normal start.
 **Solutions**:
 - Wait; the job proceeds once `/health` returns 200.
 - If it fails with "The AI engine did not start within N seconds", raise `SURYA_COLD_START_TIMEOUT_SECONDS` (default 600) and inspect `docker-compose logs surya-vlm`.
@@ -98,7 +98,13 @@
 - Confirm you did not start with `docker-compose.cpu.yml` on a GPU host.
 - Check the proxy allowlist against the real image: `deploy/docker-socket-proxy/verify.sh` (expects `start`/`stop` and `containers/json` forwarded, `create`, `exec`, `kill`, `restart` denied with 403).
 - The controller finds the container by the label `com.docker.compose.service=surya-vlm`; if you changed the Compose project name, set `COMPOSE_PROJECT_NAME` for the controller.
-- With Redis TLS (`docker-compose.tls.yml`), the controller and `worker-light` still use plaintext `redis://…:6379` and cannot connect to the TLS-only Redis; see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md).
+- With Redis TLS (`docker-compose.tls.yml`), `redis` has no certificate mount and the controller and `worker-light` still use plaintext `redis://…:6379` and cannot connect to the TLS-only Redis; see [CERTIFICATE_MANAGEMENT.md](CERTIFICATE_MANAGEMENT.md).
+
+### 14. No AI title, summary or tags; `slm_status` is absent or `SKIPPED`
+**Cause**: Automatic extraction is queued on the `celery` queue, which no worker consumes, so there is no status at all. A manual extraction runs but reports `SKIPPED`: the SLM is loaded only by the `warmup.py` process, not by the Celery worker, even when a model file is present. See [ARCHITECTURE.md](ARCHITECTURE.md) §9.
+
+### 15. Prometheus cannot scrape the worker on port 9090
+**Cause**: Nothing starts the worker metrics server. See [ARCHITECTURE.md](ARCHITECTURE.md) §9. The web service's `/metrics` (port 5000) does work.
 
 ## Logs & Debugging
 To see detailed logs:

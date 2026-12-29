@@ -27,7 +27,7 @@ When a user selects **"PDF (High Accuracy)"** (`pdf_marker`) as the input format
 
 ## Fallback & Resilience
 Since AI inference is heavy and can fail:
-1. **Retry Logic**: Failed conversions are retried up to 3 times automatically.
+1. **Retry Logic**: PDFs longer than 25 pages are converted in batches, and a failed batch is retried once (not after a timeout). Other failures fail the job; **Retry** in the web UI resumes from the finished batches.
 2. **Timeouts**: AI jobs have a higher timeout (`MARKER_TIME_LIMIT_SECONDS`, default 20 minutes) than standard jobs (10 minutes). Only the `prefork` pool enforces them; see [CONFIGURATION.md](CONFIGURATION.md#conversion-engines).
 3. **Error Handling**: Errors are captured and reported to the user with detailed error messages.
 4. **Degeneration guard**: Output quality is scored after every conversion; a document exceeding the `excess_output` ceilings (2,000 words/page or 10,000 chars/page — see `shared/quality.py`) is flagged. This bounds the silent repetition-loop failure mode observed once during the v1→v2 benchmark (see [`docs/archive/marker_v2_REPORT.md`](archive/marker_v2_REPORT.md)).
@@ -62,12 +62,19 @@ After a successful Marker PDF conversion the worker automatically runs SLM infer
 
 These fields appear in the Web UI job list and are available in the API response under `slm_metadata`.
 
+> **Known issues (found by reading the code).** This feature does not currently produce output:
+> - Automatic extraction is queued with `.delay()` and no route, so it lands in the `celery` queue, which no worker consumes.
+> - A manual extraction runs on `worker-light`, but `get_slm_model()` returns `None` there: only the separate `warmup.py` process calls `warmup()`, which loads the model. The job records `slm_status: SKIPPED`.
+> - For the same reason the refinement pass of `pdf_marker_slm` returns the Marker text unchanged.
+>
+> The rest of this section describes the intended design and how to supply a model.
+
 ## Architecture
 
 - **Model**: [TinyLlama-1.1B-Chat-v1.0 Q4_K_M GGUF](https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF) (~670 MB)
 - **Runtime**: `llama-cpp-python` (CPU or GPU via CUDA)
 - **Location**: `/app/models/TinyLlama-1.1B-Chat-v1.0-GGUF/` inside the worker container
-- **Trigger**: Automatically after every `convert_with_marker` success; also manually via `POST /api/v1/jobs/<id>/extract-metadata`
+- **Trigger**: Queued after every successful Marker, Marker+SLM, hybrid or OCR (Tesseract) conversion; also manually via `POST /api/v1/jobs/<id>/extract-metadata`
 
 ## Model Download
 
@@ -75,7 +82,7 @@ The model is **not bundled in the Docker image** (disabled to keep build times s
 
 ### Option A — Download at build time (recommended for production)
 
-Uncomment the `RUN` block in `worker/Dockerfile` (lines 67-73):
+Uncomment the SLM download `RUN` block in `worker/Dockerfile` (marked `TEMPORARILY DISABLED`):
 
 ```dockerfile
 RUN if [ "$BUILD_GPU" = "true" ]; then \
@@ -107,6 +114,9 @@ services:
   worker:
     volumes:
       - ./models:/app/models:ro
+  worker-light:
+    volumes:
+      - ./models:/app/models:ro
 ```
 
 ### Option C — Use a custom model
@@ -131,10 +141,10 @@ services:
 When `SLM_MODEL_PATH` is unset, the worker looks for the model at:
 `/app/models/TinyLlama-1.1B-Chat-v1.0-GGUF/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf`
 
-The model is loaded **eagerly at worker startup** (inside `warmup()`), not on first use. This means:
-- ~670 MB of RAM is consumed from the moment the worker starts, regardless of job volume.
-- If the file is absent at startup, SLM is permanently disabled for that worker process — adding the file later requires a worker restart.
-- There is no warm-up delay on first extraction; inference starts immediately.
+The model is loaded at container start by `warmup()`, which runs in the `warmup.py` process started by `worker/entrypoint.sh`. This means:
+- The model's RAM is consumed from start-up in that process.
+- A file added later is picked up only after a restart.
+- The Celery process that runs the tasks does not share it (see the known issues above).
 
 ## API Usage
 
@@ -162,7 +172,7 @@ Check status via `/api/v1/status/<job_id>`:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `slm_status: SKIPPED` | Model file not found | Download the model (see above) |
+| `slm_status: SKIPPED` | Model not loaded in the task process (known issue above), or file not found | See the known issues above |
 | `slm_status: FAILURE` | Inference error | Check worker logs; model may be corrupted |
 | `slm_status: not_found` in Redis | warmup found no model | Same as SKIPPED — supply the model file |
 | High memory usage | Model loaded in-process | Use a smaller GGUF quantisation (Q2_K) or CPU-only |

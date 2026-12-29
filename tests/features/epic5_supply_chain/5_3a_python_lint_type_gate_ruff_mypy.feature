@@ -1,6 +1,6 @@
 # Story 5.3a — Python lint+type gate (ruff, mypy)
 # Epic 5 · Priority P1 · Status: ready
-# Source: docs/BACKLOG.md (Story 5.3a)
+# Source: docs/archive/BACKLOG.md (Story 5.3a)
 # Generated from kanban card on 2026-06-13. Acceptance criteria — implement step defs to run.
 
 @epic5_supply_chain @story_5_3a @p1

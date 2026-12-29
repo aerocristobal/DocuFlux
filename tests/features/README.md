@@ -99,5 +99,5 @@ Two features are **retained because the work is not done**, and remain inert spe
   added. Delete this file when it is.
 
 **The export is retired.** `tests/features/epic*/` is no longer a generated directory —
-do not regenerate into it. If the board still exports Gherkin, point it at
-`docs/user-stories/generated/`, well away from `testpaths`.
+do not regenerate into it. If Gherkin is exported again, write it outside
+`testpaths`.

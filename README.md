@@ -1,6 +1,5 @@
 # DocuFlux
 
-![Coverage](https://img.shields.io/badge/coverage-73%25-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 Containerized document conversion service combining **Pandoc** (universal converter), **Marker AI** (deep learning PDF), and a local **SLM** for intelligent metadata extraction — all behind a modern Material Design UI and a full REST API.
@@ -9,16 +8,15 @@ Containerized document conversion service combining **Pandoc** (universal conver
 
 - **AI-Powered PDF Conversion**: Marker 2.0 (deep learning) converts PDFs to clean Markdown, delegating OCR/layout inference to a shared GPU-accelerated Surya VLM inference server.
 - **Hybrid PDF Reconstruction**: `pdf_hybrid` engine tries Pandoc first (fast), then falls back to Marker AI if quality is poor — best of both worlds.
-- **Local Document Intelligence**: Built-in Small Language Model (`llama-cpp-python`) extracts titles, summaries, and tags without external API calls. Models load eagerly at worker startup via `warmup.py`.
-- **Browser Extension Capture API**: Capture sessions let Chrome/Firefox extensions POST page screenshots and HTML in batches, which are assembled asynchronously into a single document.
-- **Vision-Based Extraction (MCP)**: A Model Context Protocol server backed by Playwright enables vision-capable agents to interact with web pages for content extraction.
-- **Agentic Page Turning**: Autonomous multi-page extraction from web readers via generated navigation scripts.
+- **Local Document Intelligence**: A local Small Language Model (`llama-cpp-python`) is meant to extract titles, summaries, and tags without external API calls. It needs a GGUF model you supply, and currently does not run in the Celery worker (see [Known issues](#known-issues)).
+- **Browser Extension Capture API**: Capture sessions let Chrome/Firefox extensions POST page text, images and screenshots page by page, which are assembled asynchronously into a single document.
+- **Playwright automation service**: An internal HTTP service (`mcp-server`) runs browser actions for worker tasks. It is not a Model Context Protocol server, and no web route currently queues the tasks that use it.
 - **API Key Authentication**: `dk_`-prefixed keys managed via `/api/v1/auth/keys`. Pass as `X-API-Key` header.
-- **Webhook Callbacks**: Register a POST URL per job — fired on completion or failure.
-- **End-to-End Security**: AES-256-GCM encryption at rest for files and metadata; Redis TLS in transit; optional Cloudflare Tunnel helper (`deploy/cloudflare/setup.sh`) for HTTPS.
+- **Webhook Callbacks**: Register a POST URL per job — sent once on completion or failure (no retries).
+- **Security**: hardened containers, SSRF-guarded webhooks, rate limiting, opt-in Redis TLS, and a Cloudflare Tunnel helper (`deploy/cloudflare/setup.sh`) for HTTPS. Files and job metadata are **not** currently encrypted at rest (see [Known issues](#known-issues)).
 - **On-Demand GPU OCR**: With `OCR_MODE=on_demand` (default), the Surya VLM is started when a Marker job needs it and unloaded after an idle timeout, freeing VRAM. `cpu_only` mode never starts it (Tesseract OCR instead).
-- **Observability**: Prometheus metrics endpoint, Grafana dashboard, structured JSON logging with X-Request-ID correlation.
-- **Kubernetes-Ready**: Seven manifests (`deploy/k8s/`) with HPA scaling 1–10 replicas.
+- **Observability**: Prometheus HTTP metrics on the web service (`/metrics`), a Grafana dashboard and alert rules, structured JSON logging with X-Request-ID correlation.
+- **Kubernetes manifests**: Seven files in `deploy/k8s/`, with an autoscaler (1–10 replicas) for the CPU worker.
 
 ## Supported Formats
 
@@ -43,7 +41,8 @@ Containerized document conversion service combining **Pandoc** (universal conver
 | PDF (via XeLaTeX) | `pdf` | Output Only | Pandoc |
 | PDF (High Accuracy) | `pdf_marker` | Input Only | Marker AI |
 | PDF (Hybrid) | `pdf_hybrid` | Input Only | Pandoc → Marker |
-| PDF (SLM) | `pdf_marker_slm` | Input Only | Marker + SLM metadata |
+| PDF (AI + SLM Refine) | `pdf_marker_slm` | Input Only | Marker + SLM refinement |
+| PDF (OCR - CPU) | `pdf_ocr` | Input Only | Tesseract |
 
 ## Tech Stack
 
@@ -51,7 +50,7 @@ Containerized document conversion service combining **Pandoc** (universal conver
 - **Task Queue**: Celery with Redis broker (15 task types)
 - **Conversion Engines**: [Pandoc](https://pandoc.org/), [Marker](https://github.com/VikParuchuri/marker), [llama-cpp-python](https://github.com/abetlen/llama-cpp-python), [Playwright](https://playwright.dev/)
 - **Observability**: Prometheus, Grafana, structured JSON logging
-- **Infrastructure**: Docker Compose (base + cpu/gpu/tls overlays), Kubernetes, NVIDIA Container Toolkit, optional [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/)
+- **Infrastructure**: Docker Compose (base + cpu/gpu/tls/mac overlays), Kubernetes, NVIDIA Container Toolkit, optional [Cloudflare Tunnel](https://www.cloudflare.com/products/tunnel/)
 - **Configuration**: Pydantic Settings — type-safe, hierarchical (env vars → `.env` → Docker secrets)
 
 ## Architecture
@@ -64,7 +63,7 @@ Containerized document conversion service combining **Pandoc** (universal conver
 | **`surya-vlm`** | Shared Surya VLM inference server (vLLM, port 8000 internal) — hosts the model weights Marker uses; started/stopped on demand by `surya-controller` |
 | **`surya-controller`** | Owns start/stop of `surya-vlm`: reconciles the container against desired state in Redis (idle unload, manual load/unload, `OCR_MODE`) |
 | **`docker-socket-proxy`** | Allowlist-only Docker API proxy (port 2375, isolated `control` network) — the only path from `surya-controller` to the host Docker socket |
-| **`mcp-server`** | Playwright server for vision-based and agentic extraction (port 8080 internal) |
+| **`mcp-server`** | Playwright automation service for worker tasks (port 8080 internal) |
 | **`redis`** | Celery broker + job metadata store |
 | **`beat`** | Celery Beat scheduler for cleanup and metrics tasks |
 
@@ -123,18 +122,19 @@ The dashboard GPU modal ("AI engine (Surya)") shows the live state and lets an a
 
 ## REST API
 
-All `/api/v1/` endpoints require `X-API-Key: dk_...` where noted. Keys are managed via `/api/v1/auth/keys`.
+Endpoints marked **Key** in the table below need `X-API-Key: dk_...`. Keys are managed via `/api/v1/auth/keys`.
 
 ### Authentication
 
-API key and webhook endpoints require admin authentication via `Authorization: Bearer <ADMIN_API_SECRET>`.
+API key management and admin endpoints require `Authorization: Bearer <ADMIN_API_SECRET>`.
 
 ```bash
 # Create an API key (requires admin secret)
 curl -X POST http://localhost:5000/api/v1/auth/keys \
   -H "Authorization: Bearer $ADMIN_API_SECRET" \
   -H "Content-Type: application/json" -d '{"label": "my-app"}'
-# {"api_key": "dk_abc123...", "created_at": "1711036800.0", "label": "my-app"}
+# {"api_key": "dk_abc123...", "created_at": "1711036800.0", "label": "my-app", "expires_at": "..."}
+# Keys expire after API_KEY_DEFAULT_TTL_DAYS (90) unless "expires_in_days" is given
 
 # Revoke a key (requires admin secret)
 curl -X DELETE http://localhost:5000/api/v1/auth/keys/dk_abc123... \
@@ -149,7 +149,7 @@ curl -X POST http://localhost:5000/api/v1/convert \
   -H "X-API-Key: dk_abc123..." \
   -F "file=@report.pdf" \
   -F "to_format=markdown" \
-  -F "engine=pdf_hybrid"
+  -F "engine=hybrid"
 
 # Convert with advanced Pandoc options (TOC, custom font size)
 curl -X POST http://localhost:5000/api/v1/convert \
@@ -163,8 +163,8 @@ curl -X POST http://localhost:5000/api/v1/convert \
 # Poll status (no key required)
 curl http://localhost:5000/api/v1/status/550e8400-e29b-41d4-a716-446655440000
 
-# Download result
-curl -OJ http://localhost:5000/api/v1/download/550e8400-e29b-41d4-a716-446655440000
+# Download result (requires API key)
+curl -OJ -H "X-API-Key: dk_abc123..." http://localhost:5000/api/v1/download/550e8400-e29b-41d4-a716-446655440000
 ```
 
 **POST /api/v1/convert parameters:**
@@ -174,9 +174,9 @@ curl -OJ http://localhost:5000/api/v1/download/550e8400-e29b-41d4-a716-446655440
 | `file` | Yes | Document to convert |
 | `to_format` | Yes | Target format key (e.g. `markdown`, `docx`) |
 | `from_format` | No | Source format key (auto-detected from extension) |
-| `engine` | No | `pandoc`, `marker`, or `pdf_hybrid` |
-| `force_ocr` | No | Enable OCR in Marker (default: false) |
-| `use_llm` | No | Use LLM assist in Marker (default: false) |
+| `engine` | No | `pandoc` (default), `marker`, `hybrid`, `marker_slm`, or `ocr` |
+| `force_ocr` | No | Marker engines: `true` forces OCR (default: `false`) |
+| `include_images` | No | Marker engines: `true` (default) keeps extracted images; any other value drops them |
 | `pandoc_options` | No | JSON object of Pandoc options (engine=pandoc only, see [API docs](docs/API.md#pandoc-options)) |
 
 ### All Endpoints
@@ -198,8 +198,10 @@ curl -OJ http://localhost:5000/api/v1/download/550e8400-e29b-41d4-a716-446655440
 | `/api/v1/admin/ocr-settings` | PUT | Admin | Update OCR mode and/or idle timeout |
 | `/api/v1/webhooks` | POST | Key | Register webhook for a job |
 | `/api/v1/webhooks/{job_id}` | GET | Key | Get webhook registration |
+| `/api/v1/capture/health` | GET | — | Extension reachability check |
 | `/api/v1/capture/sessions` | POST | — | Create browser capture session |
 | `/api/v1/capture/sessions/{id}/pages` | POST | — | Upload pages to session |
+| `/api/v1/capture/sessions/{id}/pages/{page_sequence}` | DELETE | — | Remove a captured page |
 | `/api/v1/capture/sessions/{id}/images` | POST | — | Upload image to session |
 | `/api/v1/capture/sessions/{id}/finish` | POST | — | Assemble session into document |
 | `/api/v1/capture/sessions/{id}/status` | GET | — | Capture session status |
@@ -207,7 +209,8 @@ curl -OJ http://localhost:5000/api/v1/download/550e8400-e29b-41d4-a716-446655440
 | `/api/health` | GET | — | Detailed structured health check |
 | `/healthz` | GET | — | Liveness probe |
 | `/readyz` | GET | — | Readiness probe |
-| `/metrics` | GET | — | Prometheus scrape (worker, port 9090) |
+| `/metrics` | GET | — | Prometheus HTTP metrics of the web service (port 5000) |
+| `/api` | GET | — | Markdown API reference for agents |
 
 Auth legend: **Key** = `X-API-Key: dk_...` header, **Admin** = `Authorization: Bearer <ADMIN_API_SECRET>` header.
 
@@ -220,8 +223,9 @@ curl -X POST http://localhost:5000/api/v1/webhooks \
   -H "Content-Type: application/json" \
   -d '{"job_id": "550e8400-...", "webhook_url": "https://yourapp.com/callback"}'
 
-# DocuFlux POSTs this payload on completion:
-# {"job_id": "...", "status": "SUCCESS", "download_url": "/api/v1/download/..."}
+# DocuFlux POSTs this payload once on completion (no retries):
+# {"job_id": "...", "status": "SUCCESS", "timestamp": "...", "download_url": "/api/v1/download/...", "quality": {...}}
+# "quality" is present for scored outputs; failures send "status": "FAILURE" and "error"
 ```
 
 ### Browser Extension
@@ -242,7 +246,7 @@ Open a page and choose **Capture this page**, or **Auto-capture** to turn pages 
 
 ### Browser Extension Capture API
 
-The capture API accepts page content (screenshots + HTML) in batches from browser extensions. The CORS policy allows `chrome-extension://*` and `moz-extension://*` origins.
+The capture API accepts page content (text, images and screenshots) from browser extensions, one page per request. The CORS policy allows `chrome-extension://*` and `moz-extension://*` origins.
 
 ```bash
 # 1. Create a capture session
@@ -264,21 +268,21 @@ curl http://localhost:5000/api/v1/capture/sessions/$SESSION/status
 
 ## Kubernetes
 
-Seven manifests are provided under `deploy/k8s/` (`namespace`, `secrets`, `network-policies`, `redis`, `web`, `worker`, `surya-vlm`), including `surya-vlm.yaml` for the shared inference server. The on-demand lifecycle (`OCR_MODE`, `surya-controller`) is Compose-only. The web deployment uses an HPA (1–10 replicas).
+Seven manifests are provided under `deploy/k8s/` (`namespace`, `secrets`, `network-policies`, `redis`, `web`, `worker`, `surya-vlm`), including `surya-vlm.yaml` for the shared inference server. The on-demand lifecycle (`OCR_MODE`, `surya-controller`) is Compose-only. `worker.yaml` has a CPU worker (2 replicas, autoscaled 1–10), a GPU worker and `beat`; `web` runs 2 fixed replicas. Kubernetes has no `worker-light` service: the CPU worker serves `default` and `high_priority`.
 
 ```bash
 kubectl apply -f deploy/k8s/namespace.yaml
 kubectl apply -f deploy/k8s/secrets.yaml
 kubectl apply -f deploy/k8s/network-policies.yaml
 kubectl apply -f deploy/k8s/redis.yaml
-kubectl apply -f deploy/k8s/web.yaml    # 2 initial replicas + HPA
-kubectl apply -f deploy/k8s/worker.yaml # CPU + GPU worker deployments
+kubectl apply -f deploy/k8s/web.yaml    # 2 replicas, Service and Ingress
+kubectl apply -f deploy/k8s/worker.yaml # CPU + GPU workers, beat, worker autoscaler
 kubectl apply -f deploy/k8s/surya-vlm.yaml
 ```
 
 ## Observability
 
-**Prometheus metrics** (scraped from worker on port 9090):
+**Prometheus metrics.** The web service serves HTTP request metrics at `/metrics`. The conversion, queue, GPU and disk metrics below are defined in `worker/metrics.py`, but nothing currently starts its port 9090 server (see [Known issues](#known-issues)):
 
 | Metric | Type | Description |
 |--------|------|-------------|
@@ -294,7 +298,7 @@ kubectl apply -f deploy/k8s/surya-vlm.yaml
 | `docuflux_disk_usage_bytes` | Gauge | Data directory usage |
 | `docuflux_disk_total_bytes` | Gauge | Total disk capacity |
 
-Import `docs/grafana-dashboard.json` into Grafana to get a pre-built dashboard.
+`docs/grafana-dashboard.json` and `deploy/monitoring/alerts.yml` are built on these metrics.
 
 **Load testing** (SLAs: p95 < 2 s for `/api/v1/convert`, p95 < 200 ms for `/api/v1/status`, error rate < 1%):
 
@@ -313,12 +317,13 @@ Key environment variables (full list in [docs/CONFIGURATION.md](docs/CONFIGURATI
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `SECRET_KEY` | *(required)* | Flask session key |
-| `MASTER_ENCRYPTION_KEY` | *(required)* | AES-256 master key for file encryption |
+| `MASTER_ENCRYPTION_KEY` | *(required in production)* | AES-256 master key for the encryption modules |
+| `CELERY_SIGNING_KEY` | *(required in production)* | Celery signing key |
 | `REDIS_METADATA_URL` | `redis://redis:6379/1` | Job metadata store |
 | `CELERY_BROKER_URL` | `redis://redis:6379/0` | Task broker |
 | `MAX_CONTENT_LENGTH` | `209715200` (200 MB) | Max upload size |
 | `MARKER_ENABLED` | `false` | Enable Marker AI (set `true` in GPU builds) |
-| `SLM_MODEL_PATH` | *(none)* | Path to GGUF model for SLM extraction |
+| `SLM_MODEL_PATH` | *(none)* | Path to GGUF model for the SLM |
 | `MAX_SLM_CONTEXT` | `2000` | Token context limit for SLM |
 | `CAPTURE_SESSION_TTL` | `86400` | Browser capture session TTL (seconds) |
 | `MAX_CAPTURE_PAGES` | `500` | Max pages per capture session |
@@ -338,8 +343,10 @@ Key environment variables (full list in [docs/CONFIGURATION.md](docs/CONFIGURATI
 | Completed browser capture | Yes | 1 hour post-download |
 | Completed browser capture | No | 24 hours post-completion |
 | Failed | — | 5 minutes post-failure |
+| Failed browser capture | — | 1 hour post-failure |
+| Failed, with finished PDF batches (can be resumed) | — | 24 hours post-failure |
 
-Cleanup runs every 5 minutes via Celery Beat (`tasks.cleanup_old_files`).
+Cleanup runs every 2 minutes via Celery Beat (`tasks.cleanup_old_files`).
 
 ## Development
 
@@ -355,13 +362,13 @@ docuflux/
 │   └── Dockerfile
 ├── worker/
 │   ├── tasks/              # Celery tasks (capture, conversion, maintenance, metadata, surya_lifecycle)
-│   ├── warmup.py           # GPU detection + SLM eager load
+│   ├── warmup.py           # GPU detection, inference-server probe, health server
 │   ├── metrics.py          # Prometheus metrics definitions
 │   └── Dockerfile          # Multi-stage GPU/CPU build
 ├── shared/                 # Shared modules (encryption, storage, formats, config, keys, secrets, surya_state)
 ├── surya-controller/       # On-demand start/stop controller for surya-vlm
 ├── extension-src/          # Chrome/Firefox browser extension source
-├── mcp_server/             # Playwright MCP server for vision extraction
+├── mcp_server/             # Playwright automation service
 ├── oscal/                  # NIST SP 800-53 component definition + SSP
 ├── deploy/
 │   ├── cloudflare/         # Cloudflare Tunnel config + setup
@@ -369,13 +376,16 @@ docuflux/
 │   ├── docker-socket-proxy/ # HAProxy allowlist for the controller's Docker access
 │   ├── monitoring/         # Prometheus alert rules
 │   └── k8s/                # Kubernetes manifests (namespace, secrets, network-policies, redis, web, worker, surya-vlm)
-├── scripts/build.sh        # Build wrapper (auto/gpu/cpu)
+├── scripts/                # build.sh, run-mac.sh, certificate and extension helpers
 ├── tests/
-│   ├── unit/               # Pytest unit tests (~1000 tests; ~1360 across the full suite)
+│   ├── unit/               # Pytest unit tests
 │   ├── integration/        # E2E + encryption pipeline tests
+│   ├── features/           # BDD specs (see tests/features/README.md)
+│   ├── characterization/   # Behaviour-pinning tests
+│   ├── ui/                 # Web UI workflow tests
 │   └── load/locustfile.py  # Locust load tests
-├── docs/                   # 12 markdown docs + OpenAPI spec + Grafana dashboard (historical docs in docs/archive/)
-└── docker-compose*.yml     # 4 Compose files (base + gpu/cpu/tls overlays)
+├── docs/                   # Documentation, OpenAPI spec, Grafana dashboard (historical docs in docs/archive/)
+└── docker-compose*.yml     # 5 Compose files (base + gpu/cpu/tls/mac overlays)
 ```
 
 ### Testing
@@ -406,7 +416,6 @@ python3 -m py_compile web/app.py worker/tasks/conversion.py worker/warmup.py
 |----------|-------------|
 | [Product Requirements (PRD)](docs/PRD.md) | Product overview, personas, requirements, success metrics |
 | [Architecture](docs/ARCHITECTURE.md) | C4-style system views, data flows, security architecture, ADRs |
-| [Improvement Backlog](docs/user-stories/BACKLOG.md) | Prioritized epics: conversion quality, OCR, hardening, optimization |
 | [Build Guide](BUILD.md) | GPU/CPU build profiles and deployment |
 | [API Reference](docs/API.md) | Full REST API documentation |
 | [UI Specification](docs/UI_SPECIFICATION.md) | UI elements, workflows, and state machine |
@@ -414,13 +423,23 @@ python3 -m py_compile web/app.py worker/tasks/conversion.py worker/warmup.py
 | [Configuration](docs/CONFIGURATION.md) | All environment variables |
 | [Supported Formats](docs/FORMATS.md) | Format matrix and conversion rules |
 | [Deployment Guide](docs/DEPLOYMENT.md) | Production deployment instructions |
-| [AI Integration](docs/AI_INTEGRATION.md) | Marker, SLM, MCP details |
-| [Cloudflare Tunnel Setup](docs/archive/CLOUDFLARE_TUNNEL_SETUP.md) | Deprecated/archived; use `deploy/cloudflare/setup.sh` |
+| [AI Integration](docs/AI_INTEGRATION.md) | Marker and SLM details |
+| [Firefox install](docs/firefox-install.md) | Permanent install of the Firefox extension |
 | [Certificate Management](docs/CERTIFICATE_MANAGEMENT.md) | TLS certificate setup |
 | [Alerting](docs/ALERTING.md) | Prometheus alerting rules |
-| [Security Fixes](docs/archive/SECURITY_FIXES.md) | Historical security remediation stories |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common issues and solutions |
-| [CJK Implementation](docs/archive/IMPLEMENTATION_SUMMARY_CJK.md) | CJK/Unicode support implementation record |
+| [Archive](docs/archive/README.md) | Deprecated documents, kept for history |
+
+## Known issues
+
+Places where the code does not yet do what it was built to do, found by reading the code. Details in [ARCHITECTURE.md §9](docs/ARCHITECTURE.md#9-known-limitations-and-planned-evolution).
+
+- Uploads, outputs and Redis job metadata are stored unencrypted. The encryption modules exist, but no task or route calls them when writing. (With S3 storage, `S3_SSE_ALGORITHM` can still ask the bucket to encrypt objects.)
+- The worker's Prometheus metrics server (port 9090) is never started.
+- The SLM is loaded only in the `warmup.py` process, not in the Celery worker, so metadata extraction is skipped and `pdf_marker_slm` returns unrefined Marker output. In addition, automatic extraction is queued on Celery's `celery` queue, which no worker consumes.
+- The web UI's **Force OCR** and **Use LLM** checkboxes are not sent with the upload.
+- The Redis TLS overlay (`docker-compose.tls.yml`) does not mount the certificates into `redis`, does not switch `worker-light` or `surya-controller`, and its Celery URLs lack the TLS options Celery requires.
+- `use_llm=true` on `/api/v1/convert` with a Marker engine returns HTTP 200 with an `error` body, and leaves a job that never runs.
 
 ## Contributing
 

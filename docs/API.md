@@ -103,7 +103,7 @@ When the rate limit is exceeded:
 
 ```json
 HTTP/1.1 429 Too Many Requests
-{"error": "429 Too Many Requests: Rate limit exceeded"}
+{"error": "Rate limit exceeded", "message": "200 per 1 hour", "request_id": "1a2b3c4d"}
 ```
 
 ## Endpoints
@@ -121,9 +121,9 @@ Submit a document conversion job. Requires API key.
 | `file` | File | Yes | Document file to convert |
 | `to_format` | String | Yes | Target format key (e.g., `markdown`, `pdf`, `docx`) |
 | `from_format` | String | No | Source format key (auto-detected from extension if omitted) |
-| `engine` | String | No | `pandoc` (default) or `marker` |
-| `force_ocr` | Boolean | No | Force OCR for Marker engine (default: false) |
-| `use_llm` | Boolean | No | Use LLM for Marker engine (default: false) |
+| `engine` | String | No | `pandoc` (default), `marker`, `hybrid` (Pandoc first, Marker if the output is poor), `marker_slm` (Marker plus SLM refinement; see [known issues](ARCHITECTURE.md#9-known-limitations-and-planned-evolution)) or `ocr` (Tesseract). The last four apply to PDF input |
+| `force_ocr` | Boolean | No | `true` forces OCR in the Marker engines (default: false) |
+| `include_images` | Boolean | No | Marker engines: keep extracted images (default: true) |
 | `pandoc_options` | JSON | No | Pandoc options object (engine=pandoc only). See [Pandoc Options](#pandoc-options) |
 
 **Success Response (202 Accepted)**:
@@ -137,9 +137,11 @@ Submit a document conversion job. Requires API key.
 }
 ```
 
-**Error Responses**: 400 (missing field), 401 (missing/invalid API key), 409 (OCR mode forbids the AI engine, see below), 422 (invalid format/engine), 507 (disk full)
+**Error Responses**: 400 (missing field or malformed `pandoc_options`), 401 (missing or expired key; `code` is `key_expired`), 403 (invalid or revoked key), 409 (OCR mode forbids the AI engine, see below), 413 (file too large), 422 (invalid format, engine, options or file content), 429, 507 (disk full)
 
-**OCR mode (`OCR_MODE`)**: Marker-backed conversions (`engine=marker`, i.e. internal formats `pdf_marker`, `pdf_hybrid`, `pdf_marker_slm`) depend on the Surya VLM, whose lifecycle is governed by the OCR mode (see [Surya VLM Lifecycle](#surya-vlm-lifecycle)). The check runs before the upload is saved, so a rejection leaves no job behind.
+**Do not send `use_llm`.** It is not supported. With a Marker engine, `use_llm=true` is refused after the upload is saved, and the response is currently HTTP **200** with an `error` field and no `job_id`; the job record stays `pending` and is never run (see [known issues](ARCHITECTURE.md#9-known-limitations-and-planned-evolution)). Other engines ignore it.
+
+**OCR mode (`OCR_MODE`)**: Marker-backed conversions (`engine=marker`, `hybrid` or `marker_slm`, i.e. internal formats `pdf_marker`, `pdf_hybrid`, `pdf_marker_slm`) depend on the Surya VLM, whose lifecycle is governed by the OCR mode (see [Surya VLM Lifecycle](#surya-vlm-lifecycle)). The check runs before the upload is saved, so a rejection leaves no job behind.
 
 | OCR mode | Marker conversion behavior |
 |----------|----------------------------|
@@ -184,13 +186,12 @@ Additional fields appear based on status:
 - **success**: `completed_at`, `download_url`, `is_multifile`, `file_count`, `metadata` (pages, images_extracted, tables_detected)
 - **failure**: `completed_at`, `error`
 
-**Status Values**: `pending`, `processing`, `success`, `failure`, `completed-with-warnings`
+**Status Values**: `pending`, `processing`, `success`, `failure`, `revoked`, `capturing`, `completed-with-warnings`
 
 `completed-with-warnings` (Story 1.3) means the job converted successfully
 but the output scored `poor` on the quality report — `download_url` is
 still present, this is not a failure. Whenever a `quality` report exists
-for the job (Markdown/GFM output via Pandoc, hybrid's accepted Pandoc
-path, or OCR), it's included regardless of grade:
+for the job (scored Markdown/GFM output), it's included regardless of grade:
 
 ```json
 "quality": {
@@ -242,7 +243,7 @@ List supported formats and conversions. No authentication required.
 ```json
 {
   "input_formats": [
-    {"name": "PDF Document", "key": "pdf", "extension": ".pdf", "mime_types": [...], "supports_marker": true, "supports_pandoc": true}
+    {"name": "PDF (High Accuracy)", "key": "pdf_marker", "extension": ".pdf", "mime_types": [...], "supports_marker": true, "supports_pandoc": true}
   ],
   "output_formats": [
     {"name": "Pandoc Markdown", "key": "markdown", "extension": ".md"}
@@ -258,6 +259,8 @@ List supported formats and conversions. No authentication required.
 #### POST /api/v1/jobs/{job_id}/extract-metadata
 
 Trigger SLM metadata extraction on a completed job. Requires API key.
+
+Known issue: the request is accepted, but the task currently finishes with `slm_metadata.status: SKIPPED` (see [ARCHITECTURE.md](ARCHITECTURE.md) §9).
 
 **Success Response (202 Accepted)**:
 
@@ -280,16 +283,18 @@ Create a new API key.
 **Request**: `application/json`
 
 ```json
-{"label": "my-integration"}
+{"label": "my-integration", "expires_in_days": 30}
 ```
+
+`expires_in_days` is optional; the default is `API_KEY_DEFAULT_TTL_DAYS` (90).
 
 **Success Response (201 Created)**:
 
 ```json
-{"api_key": "dk_abc123...", "created_at": "1711036800.0", "label": "my-integration"}
+{"api_key": "dk_abc123...", "created_at": "1711036800.0", "label": "my-integration", "expires_at": "1713628800.0"}
 ```
 
-**Error Responses**: 401 (missing auth), 403 (invalid secret), 503 (admin secret not configured)
+**Error Responses**: 400 (`expires_in_days` not a positive number), 401 (missing auth), 403 (invalid secret), 503 (admin secret not configured)
 
 ---
 
@@ -351,7 +356,9 @@ Register a webhook URL for job completion notifications.
 {"job_id": "550e8400-...", "webhook_url": "https://yourapp.com/callback", "registered": true}
 ```
 
-**Validation**: HTTPS required, private IPs blocked (SSRF protection).
+**Validation**: `http` and `https` URLs are accepted unless `WEBHOOK_REQUIRE_HTTPS` is true (default false). Private and reserved addresses are always blocked (SSRF protection).
+
+**Delivery**: one `POST` with a 5-second timeout and no retries. The body is `{"job_id", "status", "timestamp"}`, plus `download_url` (and `quality` when scored) on `SUCCESS`, or `error` on `FAILURE`.
 
 **Error Responses**: 400 (invalid job_id or URL), 404 (job not found)
 
@@ -651,7 +658,7 @@ curl -X POST http://localhost:5000/api/v1/convert \
 
 ## Error Handling
 
-All error responses follow a consistent JSON structure:
+Error responses are JSON with an `error` field; some (404/405 from the router, 413, 429, 500) also carry `message` and/or `request_id`:
 
 ```json
 {"error": "Human-readable error message"}
@@ -668,7 +675,7 @@ Some 422 responses include additional detail:
 | Code | Description |
 |------|-------------|
 | 400 | Invalid request parameters |
-| 401 | Missing authentication |
+| 401 | Missing authentication or expired API key |
 | 403 | Invalid API key or admin secret |
 | 404 | Resource not found |
 | 409 | State conflict (e.g., session already finished, OCR mode `cpu_only` rejecting an AI conversion, Surya load unsupported) |
@@ -737,9 +744,9 @@ if status["status"] == "success":
 ## Best Practices
 
 1. **Polling interval**: 2-5 seconds for `/api/v1/status/{job_id}`.
-2. **Download promptly**: Files are deleted 10 min after download, 1 hour if not downloaded, 5 min after failure. Browser captures are kept longer: 1 hour after download, 24 hours if not downloaded.
+2. **Download promptly**: Files are deleted 10 min after download, 1 hour if not downloaded, 5 min after failure (24 hours if a long PDF can be resumed). Browser captures are kept longer: 1 hour after download or failure, 24 hours if not downloaded.
 3. **Format validation**: Call `/api/v1/formats` to verify supported conversions before submitting.
-4. **Engine selection**: Use `marker` for PDF-to-Markdown (high quality); `pandoc` for everything else (fast).
+4. **Engine selection**: Use `marker` or `hybrid` for PDF-to-Markdown (`ocr` on hosts without a GPU); `pandoc` for everything else (fast).
 5. **Multi-file output**: Check `is_multifile` in status response — download will be a ZIP.
 6. **Webhook over polling**: Register a webhook to avoid polling overhead.
 
@@ -753,6 +760,7 @@ if status["status"] == "success":
 
 ### Unreleased
 
+- Status `metadata` for Marker jobs reports page, image and table counts
 - PDF conversions correct misread table numbers from the text layer, and report `number_mismatch` in `quality`
 - `DELETE /api/v1/capture/sessions/{id}/pages/{page_sequence}` removes a captured page
 - Capture sessions accept `ocr_engine`
@@ -783,7 +791,7 @@ if status["status"] == "success":
 - SLM metadata extraction endpoint
 - Dead letter queue admin endpoint
 - Per-endpoint rate limiting
-- AES-256-GCM encryption at rest
+- AES-256-GCM encryption modules (not applied on write; see [ARCHITECTURE.md](ARCHITECTURE.md) §6.3)
 
 ### v1.1.0 (2026-03-11)
 

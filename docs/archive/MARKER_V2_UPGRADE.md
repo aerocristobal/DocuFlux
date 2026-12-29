@@ -1,3 +1,5 @@
+> **DEPRECATED 2026-12-28.** The Marker 2 upgrade has shipped; M2.1-M2.5 and M2.7 are merged. M2.6 (Kubernetes model cache writability) is still open and is listed in [ARCHITECTURE.md](../ARCHITECTURE.md#9-known-limitations-and-planned-evolution). For current behaviour see [AI_INTEGRATION.md](../AI_INTEGRATION.md). Kept for history.
+
 # DocuFlux — Marker AI v1 → v2 Upgrade Epic
 
 **Status:** In progress — M2.1–M2.5 and M2.7 merged; M2.6 still open (verified 2026-10-22: `deploy/k8s/surya-vlm.yaml` still sets `runAsUser: 1000` and mounts an `emptyDir` at `/root/.cache/huggingface`, and no bead or commit has addressed it) · **Last updated:** 2026-10-22
