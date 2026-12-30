@@ -56,7 +56,7 @@ def renderer(monkeypatch):
     settings.settings = SimpleNamespace(OUTPUT_IMAGE_FORMAT='JPEG')
     schema = types.ModuleType('marker.schema')
     schema.BlockTypes = SimpleNamespace(
-        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter')
+        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter', Span='Span')
     polygon = types.ModuleType('marker.schema.polygon')
     polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
     registry = types.ModuleType('marker.schema.registry')
@@ -250,3 +250,58 @@ def test_a_page_whose_links_cannot_be_read_does_not_stop_the_others(renderer):
     add_links_and_refs([target], pdf)
 
     assert target['refs'] == [[0.0, 50.0]]
+
+
+def _footer(*spans):
+    """A PageFooter block; each span is (text, left, right) on a page 100 wide."""
+    spans = [SimpleNamespace(text=text, polygon=SimpleNamespace(bbox=[left, 95, right, 98]))
+             for text, left, right in spans]
+    return SimpleNamespace(block_type='PageFooter', html=None, ignore_for_output=True,
+                           contained_blocks=lambda document, types: spans)
+
+
+def _keep_citations(*footers):
+    page = SimpleNamespace(polygon=SimpleNamespace(bbox=[0, 0, 100, 100]),
+                           structure_blocks=lambda document: list(footers))
+    figures = sys.modules['tasks.marker_renderer'].FigureRenderer()
+    figures._keep_citations(SimpleNamespace(pages=[page]))
+
+
+@pytest.mark.parametrize('spans, kept', [
+    ([('Reference: 32 CFR 2002.20(b) ', 1, 51), ('6 ', 94, 97)], 'Reference: 32 CFR 2002.20(b)'),
+    # The page number comes before the end of the citation in the text layer.
+    ([('Reference: 32 CFR 2002.20', 1, 46), (' ', 44, 44), ('12', 93, 96), ('(b)(3) ', 45, 56)],
+     'Reference: 32 CFR 2002.20 (b)(3)'),
+    # On a left-hand page.
+    ([('8', 3, 5), ('Source: A & B', 20, 60)], 'Source: A &amp; B'),
+    # One of these footers was printed without its colon.
+    ([('Reference 32 CFR 2002.20 ', 1, 50), ('21', 93, 96)], 'Reference 32 CFR 2002.20'),
+    # A number inside the citation is not a page number.
+    ([('Reference: title ', 1, 30), ('32', 31, 35), (' CFR', 36, 45)], 'Reference: title 32 CFR'),
+])
+def test_a_footer_that_cites_a_source_is_kept(renderer, spans, kept):
+    footer = _footer(*spans)
+    _keep_citations(footer)
+    assert footer.html == f'<p>{kept}</p>'
+    assert footer.ignore_for_output is False
+
+
+@pytest.mark.parametrize('text', ['13', 'Chapter 3: Data', 'The CUI Handbook', 'Page 4 of 9', ''])
+def test_page_numbers_and_running_titles_stay_out(renderer, text):
+    footer = _footer((text, 40, 60))
+    _keep_citations(footer)
+    assert footer.html is None
+    assert footer.ignore_for_output is True
+
+
+@pytest.mark.parametrize('html, ignored', [
+    ('<p>Reference: 32 CFR 2002.12</p>', False),
+    ('<p>The CUI Handbook</p>', True),
+])
+def test_a_footer_that_was_read_by_ocr_is_judged_by_its_html(renderer, html, ignored):
+    footer = _footer()
+    footer.html = html
+    footer.raw_text = lambda document: html[3:-4]
+    _keep_citations(footer)
+    assert footer.html == html
+    assert footer.ignore_for_output is ignored

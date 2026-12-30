@@ -4,7 +4,7 @@ Importing this module also changes how pdftext numbers a PDF's internal links.
 """
 import logging
 import re
-from html import unescape
+from html import escape, unescape
 from urllib.parse import unquote
 
 from pdf_figures import figure_rects, share_inside
@@ -38,6 +38,11 @@ _DESCRIBED_PICTURE = re.compile(
     re.DOTALL)
 # Tables stay HTML in the Markdown, so an <img> in a cell never becomes a link.
 _TABLE_OR_IMG_WITHOUT_SOURCE = re.compile(rf'(<table\b.*?</table>)|{_SOURCELESS}', re.DOTALL)
+# A footer that cites something is part of the page, not of the running footer.
+_CITATION = re.compile(r'(?:references?|sources?|citations?|authority|notes?)\s*:|references?\s+\d',
+                       re.IGNORECASE)
+# A page number stands this far to one side of its footer.
+_PAGE_NUMBER_EDGE = 0.15
 # Above this share of a figure inside picture blocks, it has been kept already.
 _KEPT_SHARE = 0.5
 _RAISED = re.compile(r'<sup>([0-9A-Za-z]+)</sup>')
@@ -133,6 +138,17 @@ def _plain_addresses(html):
     return _RAISED.sub(judge, html)
 
 
+def _without_page_number(document, page, block):
+    """The text of a block, leaving out a number set off to one side of the page."""
+    left, _, right, _ = page.polygon.bbox
+    margin = (right - left) * _PAGE_NUMBER_EDGE
+    return ''.join(
+        span.text for span in block.contained_blocks(document, (BlockTypes.Span,))
+        if not (span.text.strip().isdigit()
+                and (span.polygon.bbox[2] <= left + margin
+                     or span.polygon.bbox[0] >= right - margin)))
+
+
 class CaptureRenderer(MarkdownRenderer):
     """Keeps blocks the OCR model saw as pictures, such as a table with icons in it.
 
@@ -164,10 +180,10 @@ class CaptureRenderer(MarkdownRenderer):
 
 
 class FigureRenderer(CaptureRenderer):
-    """Adds back a PDF's pictures that no picture block holds.
+    """Adds back a PDF's pictures that no picture block holds, and citing footers.
 
-    What Marker made of the region, such as a table, stays after the picture.
-    Web addresses are also freed of superscript tags.
+    What Marker made of a pictured region, such as a table, stays after the
+    picture. Web addresses are also freed of superscript tags.
     """
 
     def extract_html(self, document, document_output, level=0):
@@ -180,7 +196,27 @@ class FigureRenderer(CaptureRenderer):
             self._restore_figures(document)
         except Exception:
             logging.warning("Could not check the PDF for lost figures", exc_info=True)
+        try:
+            self._keep_citations(document)
+        except Exception:
+            logging.warning("Could not check the page footers for citations", exc_info=True)
         return super().__call__(document)
+
+    def _keep_citations(self, document):
+        """Put back the page footers that Marker drops but that cite a source."""
+        for page in document.pages:
+            for block in page.structure_blocks(document):
+                if block.block_type != BlockTypes.PageFooter:
+                    continue
+                # An OCR'd footer holds its wording as HTML, any other one as spans.
+                ocr = bool(block.html)
+                text = block.raw_text(document) if ocr else _without_page_number(
+                    document, page, block)
+                text = ' '.join(text.split())
+                if _CITATION.match(text):
+                    if not ocr:
+                        block.html = f'<p>{escape(text, quote=False)}</p>'
+                    block.ignore_for_output = False
 
     def _restore_figures(self, document):
         pages = {page.page_id: page for page in document.pages}
