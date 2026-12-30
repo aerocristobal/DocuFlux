@@ -1,9 +1,11 @@
-"""Repair reading order and list numbering in Marker's Markdown.
+"""Repair reading order, list numbering and footnotes in Marker's Markdown.
 
 Marker writes blocks in page order, so a figure, table or footnote at the foot
 or head of a page can land in the middle of a sentence. It also writes a
 numbered list item as a list item that starts with its own number ("1. 1.").
-Both repairs are conservative: what is ambiguous is left as it was.
+Footnotes come out unlinked: the note as a line starting <sup>†</sup>, its
+marker in the text often as a plain character. All these repairs are
+conservative: what is ambiguous is left as it was.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from batch_join import _ANCHORS, _blocks
 # "Figure 2 Death rate" is a caption; "Figure 2 shows" is prose.
 _CAPTION = re.compile(r'^\**(?:(?:FIGURE|TABLE)\b'
                       r'|(?:Figure|Table|Fig\.)\s*\d+(?:[-.]\d+)*\**(?:\s*[.:|]|\s+[A-Z]))')
-_FOOTNOTE = re.compile(r'^<sup>')
+_FOOTNOTE = re.compile(r'^(?:<sup>|\[\^[\w-]+\]:)')
 # Belongs to the figure or table above it, and does not make a float by itself.
 _FLOAT_NOTE = re.compile(r'^(?:(?:SOURCES?|Sources?|NOTES?|Notes?):|\\\*)')
 _NOT_PROSE = re.compile(r'^(?:#|\||>|```|!\[|<|\$\$|(?:[-*_][ \t]*){3,}$)')
@@ -29,6 +31,22 @@ _DOUBLED_MARKER = re.compile(
 # The wording inside a figure comes in short pieces, close to its image.
 _LABEL_LENGTH = 150
 _LABEL_REACH = 8
+# A footnote marker: a symbol, or a number printed as a superscript.
+_SYMBOL = r'(?:\\\*){1,3}|†{1,3}|‡{1,3}|§{1,2}|¶{1,2}'
+_NOTE = re.compile(rf'^(?:[-*+] )?((?:<span id="page-[^"]*"></span>)*)'
+                   rf'<sup>({_SYMBOL}|\d{{1,3}})</sup>[ \t]*(?=\S)')
+_MARKER = re.compile(
+    r'(?P<skip>`[^`]*`|(?<!\\)\$\$?[^$]+?(?<!\\)\$\$?|\]\([^)]*\)|<(?!sup>)[^<>]*>)'
+    rf'|<sup>(?P<raised>{_SYMBOL}|\d{{1,3}})</sup>'
+    rf'|(?P<plain>{_SYMBOL})')
+# A plain symbol is a marker only where one is printed: after punctuation or
+# straight after a word, and not before a number ("5 \* 3", "§ 12").
+_BEFORE_PLAIN = re.compile(r'(?:[.,;:!?"”\'’)\]*] ?|[^\W\d_])$')
+_AFTER_PLAIN = re.compile(r'$|\s(?!\s*\d)|[,.;:)\]\'"”’]')
+# A raised number after a number or a short symbol is a power, as in r² or cm².
+_POWER_BASE = re.compile(r'(?:\d|(?<!\w)[^\W\d_]{1,2})$')
+# Blocks between a marker and its note: the rest of the page.
+_NOTE_REACH = 20
 
 
 @dataclass
@@ -36,6 +54,12 @@ class FlowResult:
     text: str
     sentences_rejoined: int = 0
     list_markers_fixed: int = 0
+
+
+@dataclass
+class FootnoteResult:
+    text: str
+    linked: int = 0
 
 
 def _head(block):
@@ -155,6 +179,79 @@ def fix_list_markers(text):
             line = ' ' * (indent + shift) + line.lstrip(' ')
         lines[n] = line
     return '\n'.join(lines), changed
+
+
+def _markers(line):
+    """(marker, start, end) for each place in a line of text that points to a note."""
+    for match in _MARKER.finditer(line):
+        before = line[:match.start()]
+        if match['raised']:
+            marker = match['raised']
+            if marker.isdigit() and _POWER_BASE.search(before.rstrip('*_')):
+                continue
+        elif (match['plain'] and _BEFORE_PLAIN.search(before)
+                and _AFTER_PLAIN.match(line, match.end())):
+            marker = match['plain']
+        else:
+            continue
+        yield marker, match.start(), match.end()
+
+
+def link_footnotes(markdown):
+    """Make Markdown footnotes of the notes that have exactly one possible marker.
+
+    A note's marker is looked for between the previous note with the same mark
+    and the note itself, so marks may start again on every page. Give it a whole
+    document: labels are numbered through it.
+    """
+    blocks = _blocks(markdown)
+    number = max(map(int, re.findall(r'\[\^fn(\d+)', markdown)), default=0)
+    waiting = {}  # marker -> [(block, line, start, end)]
+    refs = {}     # (block, line) -> [(start, end, label)]
+    definitions = {}
+    linked = 0
+    for at, block in enumerate(blocks):
+        if block[0].startswith('```'):
+            continue
+        notes = [_NOTE.match(line) for line in block]
+        if all(notes):
+            lines = []
+            for line, note in zip(block, notes):
+                marker = note[2]
+                found = [place for place in waiting.pop(marker, ())
+                         if at - place[0] <= _NOTE_REACH]
+                if len(found) != 1:
+                    lines.append(line)
+                    continue
+                number += 1
+                linked += 1
+                label = f'fn{number}-{marker}' if marker.isdigit() else f'fn{number}'
+                where, row, start, end = found[0]
+                refs.setdefault((where, row), []).append((start, end, label))
+                lines.append(f'[^{label}]: {note[1]}{line[note.end():]}')
+            definitions[at] = lines
+            continue
+        for row, line in enumerate(block):
+            if _NOTE.match(line):
+                continue
+            for marker, start, end in _markers(line):
+                waiting.setdefault(marker, []).append((at, row, start, end))
+    if not linked:
+        return FootnoteResult(markdown)
+
+    for (at, row), places in refs.items():
+        line = blocks[at][row]
+        for start, end, label in sorted(places, reverse=True):
+            line = f'{line[:start].rstrip()}[^{label}]{line[end:]}'
+        blocks[at][row] = line
+    for at, lines in definitions.items():
+        # Each definition is its own block; notes left as they were stay a list.
+        blocks[at] = [lines[0]]
+        for line in lines[1:]:
+            if line.startswith('[^') or blocks[at][-1].startswith('[^'):
+                blocks[at].append('')
+            blocks[at].append(line)
+    return FootnoteResult('\n\n'.join('\n'.join(block) for block in blocks) + '\n', linked)
 
 
 def repair_flow(markdown):

@@ -1,7 +1,9 @@
 """Sentences split by floats are rejoined, and doubled list markers are fixed."""
 import pytest
 
-from flow_postprocess import fix_list_markers, rejoin_split_sentences, repair_flow
+from conversion_check import markdown_words
+from flow_postprocess import (fix_list_markers, link_footnotes, rejoin_split_sentences,
+                              repair_flow)
 
 
 def doc(*blocks):
@@ -139,3 +141,51 @@ def test_rules_and_roman_numbered_items_are_left_alone(blocks):
 ])
 def test_nested_lines_move_with_their_item(text, fixed):
     assert fix_list_markers(text)[0] == fixed
+
+
+def test_symbol_notes_are_linked_to_plain_markers():
+    result = link_footnotes(doc(
+        'It is rising. † Then it stops.\\*',
+        r'<sup>\*</sup> Drucker, 317.',
+        '- <sup>†</sup> http://example.org/a'))
+
+    assert result.linked == 2
+    assert result.text == doc(
+        'It is rising.[^fn2] Then it stops.[^fn1]',
+        '[^fn1]: Drucker, 317.',
+        '[^fn2]: http://example.org/a')
+
+
+def test_marks_start_again_after_each_note():
+    result = link_footnotes(doc('One.†', '<sup>†</sup> first', 'Two.†', '<sup>†</sup> second'))
+
+    assert result.text == doc('One.[^fn1]', '[^fn1]: first', 'Two.[^fn2]', '[^fn2]: second')
+
+
+def test_raised_numbers_keep_their_printed_number():
+    result = link_footnotes(doc('As Dahl put it.<sup>12</sup> Wold', '<sup>12</sup> Dahl, p. 88.'))
+
+    assert result.text == doc('As Dahl put it.[^fn1-12] Wold', '[^fn1-12]: Dahl, p. 88.')
+    assert markdown_words(result.text).count('12') == 2
+
+
+@pytest.mark.parametrize('blocks', [
+    ('One.† Two.†', '<sup>†</sup> which?'),                       # two candidates
+    ('No marker here.', '<sup>†</sup> orphan'),
+    ('Area is 5 \\* 3 wide.', r'<sup>\*</sup> note'),             # multiplication
+    ('See § 12 of the act.', '<sup>§</sup> note'),                # a section sign
+    ('The fit r<sup>2</sup> is high.', '<sup>2</sup> note'),      # a power
+    ('Code `a†` and $x†$ only.', '<sup>†</sup> note'),
+    ('Far away.†', *['Filler.'] * 20, '<sup>†</sup> note'),
+    ('Table.<sup>a</sup>', '<sup>a</sup> table note'),
+])
+def test_an_unclear_footnote_is_left_as_it_was(blocks):
+    assert link_footnotes(doc(*blocks)).text == doc(*blocks)
+
+
+def test_linking_again_changes_nothing_and_labels_stay_unique():
+    once = link_footnotes(doc('A.†', '<sup>†</sup> a')).text
+    again = link_footnotes(once + '\n' + doc('B.†', '<sup>†</sup> b'))
+
+    assert link_footnotes(once).text == once
+    assert '[^fn2]: b' in again.text

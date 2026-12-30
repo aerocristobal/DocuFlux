@@ -41,7 +41,9 @@ def _plain_math(match):
 
 
 def markdown_words(markdown):
-    text = re.sub(r'!\[[^\]]*\]\([^)]*\)', ' ', markdown)       # images
+    # A footnote label stands for the number printed there, if it was one.
+    text = re.sub(r'\[\^fn\d+(?:-(\d+))?\]', r' \1 ', markdown)
+    text = re.sub(r'!\[[^\]]*\]\([^)]*\)', ' ', text)           # images
     text = re.sub(r'\]\([^)]*\)', ' ', text)                    # link targets
     text = re.sub(r'(?s)<math[^>]*>.*?</math>', _plain_math, text)
     text = re.sub(r'(?<=\d)<sup>(?=\d)', '', text)

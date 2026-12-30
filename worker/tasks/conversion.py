@@ -18,7 +18,7 @@ from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings, unlink_dangling
 from conversion_check import analyse, correct_table_numbers, read_pages, track
 from docx_tables import repair_table_grids
-from flow_postprocess import repair_flow
+from flow_postprocess import link_footnotes, repair_flow
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
@@ -288,6 +288,7 @@ def _join_batches(job_id, output_path, images_dir, page_count, include_images=Tr
     text, findings = join_parts(list(zip(texts, first_pages)))
     # Only here: a hyphenated word is judged against the whole document.
     text = _pkg._repair_flow(text, job_id)
+    text = _pkg._link_footnotes(text, job_id)
     if not include_images:
         # The parts kept their references to show where a figure split a sentence.
         text = _BATCH_IMAGE.sub('', text)
@@ -438,6 +439,7 @@ def _save_marker_output(rendered, output_path, images_dir, include_images=True, 
     if not part_of_batches:
         # Before unwanted images go: they show where a sentence was split.
         text = _pkg._repair_flow(text, job_id)
+        text = _pkg._link_footnotes(text, job_id)
         if not include_images:
             for filename in images:
                 text = re.sub(rf'!\[[^\]]*\]\({re.escape(filename)}\)', '', text)
@@ -548,6 +550,18 @@ def _repair_flow(text, job_id=None):
         return result.text
     except Exception as e:
         logging.warning(f"Flow repair failed for job {job_id}: {e}")
+        return text
+
+
+def _link_footnotes(text, job_id=None):
+    """Link footnotes to their markers. Takes a whole document. Best-effort."""
+    try:
+        result = link_footnotes(text)
+        if result.linked:
+            logging.info(f"Footnotes for job {job_id}: linked={result.linked}")
+        return result.text
+    except Exception as e:
+        logging.warning(f"Footnote linking failed for job {job_id}: {e}")
         return text
 
 

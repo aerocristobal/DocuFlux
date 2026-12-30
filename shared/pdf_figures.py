@@ -29,7 +29,8 @@ JOIN_GAP = 1.5
 def figure_rects(path, page_indexes):
     """{page index: [(x0, y0, x1, y1)]} in points from the page's top left.
 
-    Rotated pages are skipped.
+    Rotated pages are skipped, and so are a scanned PDF's pages without text:
+    what is on them is the scan, which may fill only part of a short page.
     """
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
@@ -49,9 +50,13 @@ def figure_rects(path, page_indexes):
     try:
         # Counted over the whole PDF, not only the batch of pages asked for.
         pages_with = Counter()
+        scans = 0
         for index in range(len(pdf)):
             page = pdf[index]
-            pages_with.update({placed(page, image) for image in images_of(page)})
+            images = list(images_of(page))
+            pages_with.update({placed(page, image) for image in images})
+            scans += _is_scan(page, images)
+        scanned = scans > len(pdf) / 2
         for index in page_indexes:
             page = pdf[index]
             if page.get_rotation():
@@ -61,7 +66,9 @@ def figure_rects(path, page_indexes):
                       if pages_with[placed(page, image)] < REPEATED_ON_PAGES]
             text = page.get_textpage()
             largest = MAX_PAGE_SHARE
-            if len(text.get_text_range().split()) <= MAX_WORDS_OVER:
+            if _wordless(text):
+                if scanned:
+                    continue
                 largest = MAX_SHARE_WITHOUT_TEXT
             rects = []
             for l, b, r, t in _join([image.get_bounds() for image in images]):
@@ -78,6 +85,19 @@ def figure_rects(path, page_indexes):
     finally:
         pdf.close()
     return found
+
+
+def _wordless(textpage):
+    return len(textpage.get_text_range().split()) <= MAX_WORDS_OVER
+
+
+def _is_scan(page, images):
+    """Whether most of a page without text is image."""
+    left, bottom, right, top = page.get_bbox()
+    covered = sum((r - l) * (t - b)
+                  for l, b, r, t in _join([image.get_bounds() for image in images]))
+    return (covered > MAX_SHARE_WITHOUT_TEXT * (right - left) * (top - bottom)
+            and _wordless(page.get_textpage()))
 
 
 def _join(rects):
