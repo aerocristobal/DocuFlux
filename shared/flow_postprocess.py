@@ -13,17 +13,22 @@ from dataclasses import dataclass
 
 from batch_join import _ANCHORS, _blocks
 
+# "Figure 2 Death rate" is a caption; "Figure 2 shows" is prose.
 _CAPTION = re.compile(r'^\**(?:(?:FIGURE|TABLE)\b'
-                      r'|(?:Figure|Table|Fig\.)\s*\d+(?:[-.]\d+)*\**\s*[.:|])')
+                      r'|(?:Figure|Table|Fig\.)\s*\d+(?:[-.]\d+)*\**(?:\s*[.:|]|\s+[A-Z]))')
 _FOOTNOTE = re.compile(r'^<sup>')
 # Belongs to the figure or table above it, and does not make a float by itself.
 _FLOAT_NOTE = re.compile(r'^(?:(?:SOURCES?|Sources?|NOTES?|Notes?):|\\\*)')
-_NOT_PROSE = re.compile(r'^(?:#|\||>|```|!\[|<|\$\$)')
+_NOT_PROSE = re.compile(r'^(?:#|\||>|```|!\[|<|\$\$|(?:[-*_][ \t]*){3,}$)')
 # A display equation is part of its sentence, so it is not here or among the floats.
 _UNFINISHED = re.compile(r'(?:[A-Za-z0-9,;)\-—]|(?<!\$)\$)$')
-# The next part of a split sentence. "a) ..." is a list item, not a continuation.
-_CONTINUATION = re.compile(r'^[a-z](?![.)]\s)')
-_DOUBLED_MARKER = re.compile(r'^([ \t]*)(?:[-*+]|\d{1,3}\.)[ \t]+(?=\d{1,3}\.[ \t])')
+# The next part of a split sentence. "a) ..." and "ii) ..." are list items.
+_CONTINUATION = re.compile(r'^(?![ivxl]+[.)]\s)[a-z](?![.)]\s)')
+_DOUBLED_MARKER = re.compile(
+    r'^([ \t]*)(?:[-*+]|\d{1,3}\.)[ \t]+(?=(\d{1,3}\.[ \t]+))')
+# The wording inside a figure comes in short pieces, close to its image.
+_LABEL_LENGTH = 150
+_LABEL_REACH = 8
 
 
 @dataclass
@@ -43,16 +48,32 @@ def _is_float(block):
             or bool(_CAPTION.match(head) or _FOOTNOTE.match(head)))
 
 
+def _length(block):
+    return sum(len(line) for line in block)
+
+
 def _is_figure_text(blocks, at):
-    """Whether this block is wording of a figure: after its image, before its caption."""
-    if at + 1 >= len(blocks) or not _CAPTION.match(_head(blocks[at + 1])):
+    """Whether this block is wording inside a figure rather than body text.
+
+    It is short, only short pieces lie between it and an image, and that image's
+    caption is either below this block or above the image.
+    """
+    if _length(blocks[at]) > _LABEL_LENGTH:
         return False
-    for block in reversed(blocks[:at]):
-        if _CAPTION.match(_head(block)):
+    for before in range(at - 1, max(at - 1 - _LABEL_REACH, -1), -1):
+        head = _head(blocks[before])
+        if head.startswith('!['):
+            break
+        if _length(blocks[before]) > _LABEL_LENGTH or head.startswith('#') or _CAPTION.match(head):
             return False
-        if _head(block).startswith('!['):
-            return True
-    return False
+    else:
+        return False
+    if before and _CAPTION.match(_head(blocks[before - 1])):
+        return True
+    # A caption followed by an image or table is that one's, not this figure's.
+    return (at + 1 < len(blocks) and bool(_CAPTION.match(_head(blocks[at + 1])))
+            and not (at + 2 < len(blocks)
+                     and _head(blocks[at + 2]).startswith(('![', '|', '<table'))))
 
 
 def _join(before, after, document):
@@ -108,17 +129,31 @@ def rejoin_split_sentences(text):
 def fix_list_markers(text):
     """Drop the extra marker from list items such as "1. 1." and "- 1.".
 
-    The inner number is the one printed in the document, so it is kept.
+    The inner number is the one printed in the document, so it is kept. Lines
+    nested in a changed item move with its text.
     Returns (markdown, number of lines changed).
     """
     lines = text.split('\n')
     changed, fenced = 0, False
+    items = []  # (column the item's text started at, how far it has moved)
     for n, line in enumerate(lines):
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip(' '))
+        while items and indent < items[-1][0]:
+            items.pop()
+        shift = sum(moved for _, moved in items)
+        match = None if fenced else _DOUBLED_MARKER.match(line)
         if line.lstrip().startswith('```'):
             fenced = not fenced
-        elif not fenced:
-            lines[n], count = _DOUBLED_MARKER.subn(r'\1', line)
-            changed += count
+        if match:
+            column = len(match[1]) + len(match[2])
+            items.append((len(match[0]), column - len(match[0])))
+            line = match[1] + line[match.end():]
+            changed += 1
+        if shift:
+            line = ' ' * (indent + shift) + line.lstrip(' ')
+        lines[n] = line
     return '\n'.join(lines), changed
 
 

@@ -93,3 +93,49 @@ def test_repair_reports_both_and_is_stable():
     assert (result.list_markers_fixed, result.sentences_rejoined) == (1, 1)
     again = repair_flow(result.text)
     assert (again.text, again.list_markers_fixed, again.sentences_rejoined) == (result.text, 0, 0)
+
+
+def joined(*blocks):
+    return rejoin_split_sentences(doc(*blocks))[1]
+
+
+@pytest.mark.parametrize('before', [
+    ('![](cover.png)', 'An intro.'),
+    ('![](cover.png)', 'A long paragraph of body text. ' * 8),
+])
+def test_an_earlier_image_does_not_stop_a_join_before_a_table(before):
+    assert joined(*before, 'Drivers go longer distances at', 'TABLE 3-1 Seats',
+                  '| a |\n| --- |\n| 1 |', 'higher speeds there.') == 1
+
+
+@pytest.mark.parametrize('caption', ['Figure 2 Death rate and density', 'Table 3 Results'])
+def test_a_caption_without_punctuation_takes_no_text(caption):
+    assert joined('![](a.png)', caption, '<sup>1</sup>A note.', 'higher speeds there.') == 0
+
+
+def test_prose_about_a_figure_is_still_joined():
+    assert joined('Figure 2 shows that drivers go at', '![](a.png)', 'higher speeds.') == 1
+
+
+def test_wording_of_a_figure_captioned_above_is_left_alone():
+    assert joined('Figure 2: A plot.', '![](a.png)', 'Years since 1900', '<sup>1</sup>A note.',
+                  'higher speeds there.') == 0
+
+
+@pytest.mark.parametrize('blocks', [
+    ('---', '![](a.png)', 'and then.'),
+    ('* * *', '![](a.png)', 'and then.'),
+    ('No stop', '![](a.png)', 'ii) second item'),
+    ('No stop', '![](a.png)', 'iv. fourth item'),
+])
+def test_rules_and_roman_numbered_items_are_left_alone(blocks):
+    assert joined(*blocks) == 0
+
+
+@pytest.mark.parametrize('text,fixed', [
+    ('- 1. Parent\n  - child\n\n  more\n- next', '1. Parent\n   - child\n\n   more\n- next'),
+    ('12. 1. Parent\n    - child', '1. Parent\n   - child'),
+    ('- 1. Parent\n  - 2. Child\n    text', '1. Parent\n   2. Child\n      text'),
+])
+def test_nested_lines_move_with_their_item(text, fixed):
+    assert fix_list_markers(text)[0] == fixed

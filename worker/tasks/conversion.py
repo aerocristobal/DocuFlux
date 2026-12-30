@@ -120,6 +120,10 @@ MARKER_BATCH_PAGES = 25
 BATCH_RETRY_DELAY = 30  # seconds
 
 
+# An image reference as _save_marker_output writes it.
+_BATCH_IMAGE = re.compile(r'!\[[^\]]*\]\(images/[^)\s]*\)')
+
+
 def _convert_pages(job_id, input_path, output_path, images_dir, options,
                    page_count, start_page, refine=None):
     """Convert the whole PDF, or for a long one the batch starting at start_page.
@@ -147,6 +151,7 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
         converter, rendered = _pkg._run_marker(input_path, options)
     text, images, _, file_count = _pkg._save_marker_output(
         rendered, md_path, md_images_dir, include_images=include_images, job_id=job_id,
+        part_of_batches=batched,
     )
     _pkg._cleanup_marker_memory(converter, rendered)
 
@@ -171,7 +176,7 @@ def _convert_pages(job_id, input_path, output_path, images_dir, options,
 
     if end < page_count:
         return None
-    text, file_count = _join_batches(job_id, output_path, images_dir, page_count)
+    text, file_count = _join_batches(job_id, output_path, images_dir, page_count, include_images)
     return _finish_from_pdf(job_id, input_path, output_path, text, options), file_count
 
 
@@ -263,7 +268,7 @@ def _apply_bookmarks(job_id, input_path, output_path, text):
         return text
 
 
-def _join_batches(job_id, output_path, images_dir, page_count):
+def _join_batches(job_id, output_path, images_dir, page_count, include_images=True):
     """Write the final Markdown and metadata from the stored batches,
     repairing what was split at the batch boundaries."""
     texts, metas, first_pages = [], [], []
@@ -281,8 +286,11 @@ def _join_batches(job_id, output_path, images_dir, page_count):
         logging.warning(f"Could not rank headings across batches for job {job_id}: {e}")
 
     text, findings = join_parts(list(zip(texts, first_pages)))
-    # Again: a float at a batch boundary splits a sentence across two parts.
+    # Only here: a hyphenated word is judged against the whole document.
     text = _pkg._repair_flow(text, job_id)
+    if not include_images:
+        # The parts kept their references to show where a figure split a sentence.
+        text = _BATCH_IMAGE.sub('', text)
     text = _pkg._postprocess_tables(text, job_id)
 
     metadata = {}
@@ -399,13 +407,17 @@ def _save_extracted_image(image, path):
     image.save(path)
 
 
-def _save_marker_output(rendered, output_path, images_dir, include_images=True, job_id=None):
+def _save_marker_output(rendered, output_path, images_dir, include_images=True, job_id=None,
+                        part_of_batches=False):
     """Extract text and images from a Marker result and write to disk.
 
     Story 1.5: when include_images is False (a text-only consumer doesn't
     want the extracted images), images are not written to disk at all and
     their references are stripped from the Markdown entirely — never left
     as broken links pointing at files that don't exist in the archive.
+
+    A part of a batched conversion is left for _join_batches to repair, with
+    its image references even when the images are not wanted.
     """
     from marker.output import text_from_rendered
 
@@ -416,14 +428,20 @@ def _save_marker_output(rendered, output_path, images_dir, include_images=True, 
         for filename, image in images.items():
             _pkg._save_extracted_image(image, os.path.join(images_dir, filename))
             saved_images_count += 1
-            text = text.replace(f"({filename})", f"(images/{filename})")
         logging.info(f"Saved {saved_images_count} images to {images_dir}")
     elif images:
-        for filename in images:
-            text = re.sub(rf'!\[[^\]]*\]\({re.escape(filename)}\)', '', text)
         logging.info(f"Omitted {len(images)} images (include_images=False)")
+    if include_images or part_of_batches:
+        for filename in images:
+            text = text.replace(f"({filename})", f"(images/{filename})")
 
-    text = _pkg._repair_flow(text, job_id)
+    if not part_of_batches:
+        # Before unwanted images go: they show where a sentence was split.
+        text = _pkg._repair_flow(text, job_id)
+        if not include_images:
+            for filename in images:
+                text = re.sub(rf'!\[[^\]]*\]\({re.escape(filename)}\)', '', text)
+
     # Story 1.4: repair ragged tables in Marker's Markdown output too.
     text = _pkg._postprocess_tables(text, job_id)
 
