@@ -20,7 +20,7 @@ _CAPTION = re.compile(r'^\**(?:(?:FIGURE|TABLE)\b'
                       r'|(?:Figure|Table|Fig\.)\s*\d+(?:[-.]\d+)*\**(?:\s*[.:|]|\s+[A-Z]))')
 _FOOTNOTE = re.compile(r'^(?:<sup>|\[\^[\w-]+\]:)')
 # Belongs to the figure or table above it, and does not make a float by itself.
-_FLOAT_NOTE = re.compile(r'^(?:(?:SOURCES?|Sources?|NOTES?|Notes?):|\\\*)')
+_FLOAT_NOTE = re.compile(r'^(?:(?:SOURCES?|Sources?|NOTES?|Notes?|References?):|\\\*)')
 _NOT_PROSE = re.compile(r'^(?:#|\||>|```|!\[|<|\$\$|(?:[-*_][ \t]*){3,}$)')
 # A display equation is part of its sentence, so it is not here or among the floats.
 _UNFINISHED = re.compile(r'(?:[A-Za-z0-9,;)\-—]|(?<!\$)\$)$')

@@ -17,6 +17,7 @@ def doc(*blocks):
     ('**TABLE 3-1**  \nSeats', '| a | b |\n| --- | --- |\n| 1 | 2 |', 'SOURCE: *Gallup*'),
     ('<span id="page-3-0"></span>![](images/a.jpeg)',),
     ('Figure 2: A plot.', '![](images/a.jpeg)'),
+    ('![](images/a.jpeg)', 'Reference: 32 CFR 2002.20(b)'),
 ])
 def test_a_sentence_split_by_floats_is_joined_and_they_follow_it(floats):
     text, joins = rejoin_split_sentences(doc('Drivers go longer distances at', *floats,
