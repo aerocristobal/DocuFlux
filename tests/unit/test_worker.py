@@ -1679,11 +1679,9 @@ class TestSaveMarkerOutput:
         text = self._save(tmp_path, source, include_images=False, part_of_batches=True)
         assert text == "This is two-\n\n![](images/a.png)\n\nparty."
 
-    def test_footnotes_are_linked_in_a_whole_document_only(self, tmp_path):
+    def test_footnotes_wait_for_the_pdf_checks(self, tmp_path):
         source = "It rose.†\n\n<sup>†</sup> Source."
-        assert self._save(tmp_path, source) == "It rose.[^fn1]\n\n[^fn1]: Source."
-        (tmp_path / "part").mkdir()
-        assert self._save(tmp_path / "part", source, part_of_batches=True) == source
+        assert self._save(tmp_path, source) == source
 
 
 class TestAssessPandocQuality:

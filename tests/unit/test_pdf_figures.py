@@ -121,6 +121,13 @@ def test_a_short_page_of_a_scanned_book_is_not_a_figure(tmp_path, others, kept):
     assert (1 in figure_rects(path, [1])) is kept
 
 
+def test_two_charts_on_a_page_without_text_are_not_a_scan(tmp_path):
+    charts = [(30, 420, 540, 300), (30, 80, 540, 300)]
+    path = _document(tmp_path / 'a.pdf', [charts, [(30, 420, 500, 290)], charts])
+
+    assert len(figure_rects(path, [0])[0]) == 2
+
+
 def test_share_inside():
     assert share_inside((0, 0, 10, 10), (5, 0, 20, 10)) == 0.5
     assert share_inside((0, 0, 10, 10), (20, 20, 30, 30)) == 0.0

@@ -106,3 +106,20 @@ def test_conversion_leaves_no_internal_link_without_its_anchor(tmp_path):
 
     assert result == '<span id="page-0-0"></span>See [here](#page-0-0) and there.\n'
     assert out.read_text() == result
+
+
+def test_footnotes_are_linked_after_the_pdf_checks(tmp_path, monkeypatch):
+    from tasks import conversion
+    seen = []
+    monkeypatch.setattr(conversion, '_recover_table_text',
+                        lambda job, path, out, text: seen.append(text) or text)
+    monkeypatch.setattr(conversion, '_check_numbers', lambda job, path, out, text: (text, ''))
+    monkeypatch.setattr(conversion._pkg, 'update_job_metadata', lambda *a: None)
+    source = 'It rose.†\n\n<sup>†</sup> Source.'
+    out = tmp_path / 'out.md'
+    out.write_text(source)
+
+    text = conversion._finish_from_pdf('job', 'missing.pdf', str(out), source, {})
+
+    assert seen == [source]
+    assert text == out.read_text() == 'It rose.[^fn1]\n\n[^fn1]: Source.'

@@ -195,7 +195,13 @@ def _finish_from_pdf(job_id, input_path, output_path, text, options):
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(text)
         logging.info(f"Unlinked {unlinked} internal links of job {job_id} that had no anchor")
-    return text
+    # Last: table recovery, number correction and bookmark matching all read the
+    # text with its markers as printed.
+    linked = _pkg._link_footnotes(text, job_id)
+    if linked != text:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            f.write(linked)
+    return linked
 
 
 # One line per checked conversion, kept after the job's own files are removed.
@@ -288,7 +294,6 @@ def _join_batches(job_id, output_path, images_dir, page_count, include_images=Tr
     text, findings = join_parts(list(zip(texts, first_pages)))
     # Only here: a hyphenated word is judged against the whole document.
     text = _pkg._repair_flow(text, job_id)
-    text = _pkg._link_footnotes(text, job_id)
     if not include_images:
         # The parts kept their references to show where a figure split a sentence.
         text = _BATCH_IMAGE.sub('', text)
@@ -439,7 +444,6 @@ def _save_marker_output(rendered, output_path, images_dir, include_images=True, 
     if not part_of_batches:
         # Before unwanted images go: they show where a sentence was split.
         text = _pkg._repair_flow(text, job_id)
-        text = _pkg._link_footnotes(text, job_id)
         if not include_images:
             for filename in images:
                 text = re.sub(rf'!\[[^\]]*\]\({re.escape(filename)}\)', '', text)

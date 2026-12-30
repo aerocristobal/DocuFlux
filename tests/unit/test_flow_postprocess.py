@@ -189,3 +189,43 @@ def test_linking_again_changes_nothing_and_labels_stay_unique():
 
     assert link_footnotes(once).text == once
     assert '[^fn2]: b' in again.text
+
+
+def test_a_note_left_as_it_is_uses_up_its_marker():
+    source = doc('Page one.†', '<sup>†</sup> first note\nwraps', 'Page two.',
+                 '<sup>†</sup> second note')
+
+    assert link_footnotes(source).text == source
+
+
+def test_a_linked_marker_is_replaced_link_and_all():
+    result = link_footnotes(doc('Claim.[<sup>8</sup>](#page-2-0)', '<sup>8</sup> Source.'))
+
+    assert result.text == doc('Claim.[^fn1-8]', '[^fn1-8]: Source.')
+
+
+@pytest.mark.parametrize('body', [
+    'text\n```\ncode†\n```',
+    'Run:\n\n  ```\n  code†\n\n  more†\n  ```',
+    'Run:\n\n    code†',
+    '[a† link](http://example.org)',
+])
+def test_code_and_link_text_are_not_rewritten(body):
+    source = doc(body, '<sup>†</sup> note')
+
+    assert link_footnotes(source).text == source
+
+
+@pytest.mark.parametrize('body', [
+    'Dated by <sup>2</sup>H methods.', 'So (a+b)<sup>2</sup> follows.',
+])
+def test_isotopes_and_powers_are_not_markers(body):
+    source = doc(body, '<sup>2</sup> note')
+
+    assert link_footnotes(source).text == source
+
+
+def test_a_footnote_after_a_bracketed_year_is_linked():
+    result = link_footnotes(doc('Shown (1968)<sup>2</sup> here.', '<sup>2</sup> note'))
+
+    assert result.linked == 1

@@ -92,10 +92,10 @@ def _wordless(textpage):
 
 
 def _is_scan(page, images):
-    """Whether most of a page without text is image."""
+    """Whether one picture covers most of a page without text."""
     left, bottom, right, top = page.get_bbox()
-    covered = sum((r - l) * (t - b)
-                  for l, b, r, t in _join([image.get_bounds() for image in images]))
+    covered = max(((r - l) * (t - b)
+                   for l, b, r, t in _join([image.get_bounds() for image in images])), default=0)
     return (covered > MAX_SHARE_WITHOUT_TEXT * (right - left) * (top - bottom)
             and _wordless(page.get_textpage()))
 

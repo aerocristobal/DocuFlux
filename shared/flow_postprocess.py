@@ -35,8 +35,14 @@ _LABEL_REACH = 8
 _SYMBOL = r'(?:\\\*){1,3}|†{1,3}|‡{1,3}|§{1,2}|¶{1,2}'
 _NOTE = re.compile(rf'^(?:[-*+] )?((?:<span id="page-[^"]*"></span>)*)'
                    rf'<sup>({_SYMBOL}|\d{{1,3}})</sup>[ \t]*(?=\S)')
+# A line that begins like a note, whether or not it can be made into one.
+_NOTE_START = re.compile(rf'^\s*(?:[-*+] )?(?:<span id="page-[^"]*"></span>)*'
+                         rf'\[?<sup>({_SYMBOL}|\d{{1,3}})</sup>')
 _MARKER = re.compile(
-    r'(?P<skip>`[^`]*`|(?<!\\)\$\$?[^$]+?(?<!\\)\$\$?|\]\([^)]*\)|<(?!sup>)[^<>]*>)'
+    # A marker Marker already linked to its note is replaced link and all.
+    rf'\[(?:<sup>(?P<linked>{_SYMBOL}|\d{{1,3}})</sup>|(?P<symbol>{_SYMBOL}))\]\(#page-[^)\s]*\)'
+    r'|(?P<skip>`[^`]*`|(?<!\\)\$\$?[^$]+?(?<!\\)\$\$?'
+    r'|\[(?:\\.|[^\[\]\\])*\]\([^)]*\)|\]\([^)]*\)|<(?!sup>)[^<>]*>)'
     rf'|<sup>(?P<raised>{_SYMBOL}|\d{{1,3}})</sup>'
     rf'|(?P<plain>{_SYMBOL})')
 # A plain symbol is a marker only where one is printed: after punctuation or
@@ -44,7 +50,9 @@ _MARKER = re.compile(
 _BEFORE_PLAIN = re.compile(r'(?:[.,;:!?"”\'’)\]*] ?|[^\W\d_])$')
 _AFTER_PLAIN = re.compile(r'$|\s(?!\s*\d)|[,.;:)\]\'"”’]')
 # A raised number after a number or a short symbol is a power, as in r² or cm².
-_POWER_BASE = re.compile(r'(?:\d|(?<!\w)[^\W\d_]{1,2})$')
+# So is one after a bracketed expression, as in (a+b)².
+_POWER_BASE = re.compile(r'(?:\d|(?<!\w)[^\W\d_]{1,2}'
+                         r'|\((?:[^()]{0,3}|[^()]*(?:[+=×÷*/^−]| - )[^()]*)\))$')
 # Blocks between a marker and its note: the rest of the page.
 _NOTE_REACH = 20
 
@@ -185,16 +193,44 @@ def _markers(line):
     """(marker, start, end) for each place in a line of text that points to a note."""
     for match in _MARKER.finditer(line):
         before = line[:match.start()]
-        if match['raised']:
-            marker = match['raised']
-            if marker.isdigit() and _POWER_BASE.search(before.rstrip('*_')):
-                continue
+        marker = match['linked'] or match['symbol'] or match['raised']
+        if marker:
+            if marker.isdigit():
+                if _POWER_BASE.search(before.rstrip('*_')):
+                    continue
+                # A mass number, as in ¹⁴C.
+                if (not before or before[-1].isspace()) and line[match.end():][:1].isalpha():
+                    continue
         elif (match['plain'] and _BEFORE_PLAIN.search(before)
                 and _AFTER_PLAIN.match(line, match.end())):
             marker = match['plain']
         else:
             continue
         yield marker, match.start(), match.end()
+
+
+def _text_blocks(lines):
+    """The line numbers of each block of text, leaving out code."""
+    block, fence, code = [], None, False
+    for n, line in enumerate(lines + ['']):
+        bare = line.lstrip()
+        opens = bare[:3] if bare.startswith(('```', '~~~')) else None
+        if fence or opens or not bare:
+            if block:
+                yield block
+            block, code = [], code and not bare
+            if fence:
+                fence = None if opens == fence else fence
+            else:
+                fence = opens
+            continue
+        if not block:
+            # Indented and not a list item: a code block.
+            code = line.startswith(('    ', '\t')) and not re.match(r'(?:[-*+]|\d+\.)\s', bare)
+        if not code:
+            block.append(n)
+    if block:
+        yield block
 
 
 def link_footnotes(markdown):
@@ -204,54 +240,52 @@ def link_footnotes(markdown):
     and the note itself, so marks may start again on every page. Give it a whole
     document: labels are numbered through it.
     """
-    blocks = _blocks(markdown)
+    lines = markdown.split('\n')
     number = max(map(int, re.findall(r'\[\^fn(\d+)', markdown)), default=0)
     waiting = {}  # marker -> [(block, line, start, end)]
-    refs = {}     # (block, line) -> [(start, end, label)]
-    definitions = {}
+    refs = {}     # line -> [(start, end, label)]
+    definitions = {}  # line -> the definition that replaces it
     linked = 0
-    for at, block in enumerate(blocks):
-        if block[0].startswith('```'):
+    for at, block in enumerate(_text_blocks(lines)):
+        notes = [_NOTE.match(lines[n]) for n in block]
+        if not all(notes):
+            starts = [_NOTE_START.match(lines[n]) for n in block]
+            # A note that is left as it is still uses up its marker.
+            for start in filter(None, starts):
+                waiting.pop(start[1], None)
+            if not starts[0]:
+                for n, start in zip(block, starts):
+                    if not start:
+                        for marker, begin, end in _markers(lines[n]):
+                            waiting.setdefault(marker, []).append((at, n, begin, end))
             continue
-        notes = [_NOTE.match(line) for line in block]
-        if all(notes):
-            lines = []
-            for line, note in zip(block, notes):
-                marker = note[2]
-                found = [place for place in waiting.pop(marker, ())
-                         if at - place[0] <= _NOTE_REACH]
-                if len(found) != 1:
-                    lines.append(line)
-                    continue
-                number += 1
-                linked += 1
-                label = f'fn{number}-{marker}' if marker.isdigit() else f'fn{number}'
-                where, row, start, end = found[0]
-                refs.setdefault((where, row), []).append((start, end, label))
-                lines.append(f'[^{label}]: {note[1]}{line[note.end():]}')
-            definitions[at] = lines
-            continue
-        for row, line in enumerate(block):
-            if _NOTE.match(line):
+        for n, note in zip(block, notes):
+            marker = note[2]
+            found = [place for place in waiting.pop(marker, ()) if at - place[0] <= _NOTE_REACH]
+            if len(found) != 1:
                 continue
-            for marker, start, end in _markers(line):
-                waiting.setdefault(marker, []).append((at, row, start, end))
+            number += 1
+            linked += 1
+            label = f'fn{number}-{marker}' if marker.isdigit() else f'fn{number}'
+            _, row, begin, end = found[0]
+            refs.setdefault(row, []).append((begin, end, label))
+            definitions[n] = f'[^{label}]: {note[1]}{lines[n][note.end():]}'
     if not linked:
         return FootnoteResult(markdown)
 
-    for (at, row), places in refs.items():
-        line = blocks[at][row]
-        for start, end, label in sorted(places, reverse=True):
-            line = f'{line[:start].rstrip()}[^{label}]{line[end:]}'
-        blocks[at][row] = line
-    for at, lines in definitions.items():
+    for row, places in refs.items():
+        line = lines[row]
+        for begin, end, label in sorted(places, reverse=True):
+            line = f'{line[:begin].rstrip()}[^{label}]{line[end:]}'
+        lines[row] = line
+    out = []
+    for n, line in enumerate(lines):
+        line = definitions.get(n, line)
         # Each definition is its own block; notes left as they were stay a list.
-        blocks[at] = [lines[0]]
-        for line in lines[1:]:
-            if line.startswith('[^') or blocks[at][-1].startswith('[^'):
-                blocks[at].append('')
-            blocks[at].append(line)
-    return FootnoteResult('\n\n'.join('\n'.join(block) for block in blocks) + '\n', linked)
+        if out and out[-1].strip() and (n in definitions or (n - 1 in definitions and line.strip())):
+            out.append('')
+        out.append(line)
+    return FootnoteResult('\n'.join(out), linked)
 
 
 def repair_flow(markdown):
