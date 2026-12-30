@@ -535,7 +535,8 @@ def assemble_capture_session(session_id, job_id, wait_attempt=0, settled=0):
         # JSON strings are valid YAML; bare ones are not once a title holds a colon.
         quoted_title, quoted_source = (json.dumps(v, ensure_ascii=False) for v in (title, source_url))
         front_matter = f"---\ntitle: {quoted_title}\nsource: {quoted_source}\npages: {len(pages)}\n---\n\n"
-        merged_content = front_matter + "\n\n---\n\n".join(parts)
+        # Over the assembled pages, so footnote labels do not repeat.
+        merged_content = front_matter + _pkg._link_footnotes("\n\n---\n\n".join(parts), job_id)
 
         _pkg.update_job_metadata(job_id, {'progress': '85'})
 

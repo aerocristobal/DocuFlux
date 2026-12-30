@@ -18,7 +18,7 @@ from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings, unlink_dangling
 from conversion_check import analyse, correct_table_numbers, read_pages, track
 from docx_tables import repair_table_grids
-from flow_postprocess import repair_flow
+from flow_postprocess import link_footnotes, repair_flow
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
@@ -195,7 +195,13 @@ def _finish_from_pdf(job_id, input_path, output_path, text, options):
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(text)
         logging.info(f"Unlinked {unlinked} internal links of job {job_id} that had no anchor")
-    return text
+    # Last: table recovery, number correction and bookmark matching all read the
+    # text with its markers as printed.
+    linked = _pkg._link_footnotes(text, job_id)
+    if linked != text:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            f.write(linked)
+    return linked
 
 
 # One line per checked conversion, kept after the job's own files are removed.
@@ -548,6 +554,18 @@ def _repair_flow(text, job_id=None):
         return result.text
     except Exception as e:
         logging.warning(f"Flow repair failed for job {job_id}: {e}")
+        return text
+
+
+def _link_footnotes(text, job_id=None):
+    """Link footnotes to their markers. Takes a whole document. Best-effort."""
+    try:
+        result = link_footnotes(text)
+        if result.linked:
+            logging.info(f"Footnotes for job {job_id}: linked={result.linked}")
+        return result.text
+    except Exception as e:
+        logging.warning(f"Footnote linking failed for job {job_id}: {e}")
         return text
 
 

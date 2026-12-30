@@ -1679,6 +1679,10 @@ class TestSaveMarkerOutput:
         text = self._save(tmp_path, source, include_images=False, part_of_batches=True)
         assert text == "This is two-\n\n![](images/a.png)\n\nparty."
 
+    def test_footnotes_wait_for_the_pdf_checks(self, tmp_path):
+        source = "It rose.†\n\n<sup>†</sup> Source."
+        assert self._save(tmp_path, source) == source
+
 
 class TestAssessPandocQuality:
     """Tests for the _assess_pandoc_quality helper."""
