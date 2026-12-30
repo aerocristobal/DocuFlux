@@ -18,6 +18,7 @@ from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings, unlink_dangling
 from conversion_check import analyse, correct_table_numbers, read_pages, track
 from docx_tables import repair_table_grids
+from flow_postprocess import repair_flow
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
@@ -280,6 +281,8 @@ def _join_batches(job_id, output_path, images_dir, page_count):
         logging.warning(f"Could not rank headings across batches for job {job_id}: {e}")
 
     text, findings = join_parts(list(zip(texts, first_pages)))
+    # Again: a float at a batch boundary splits a sentence across two parts.
+    text = _pkg._repair_flow(text, job_id)
     text = _pkg._postprocess_tables(text, job_id)
 
     metadata = {}
@@ -420,6 +423,7 @@ def _save_marker_output(rendered, output_path, images_dir, include_images=True, 
             text = re.sub(rf'!\[[^\]]*\]\({re.escape(filename)}\)', '', text)
         logging.info(f"Omitted {len(images)} images (include_images=False)")
 
+    text = _pkg._repair_flow(text, job_id)
     # Story 1.4: repair ragged tables in Marker's Markdown output too.
     text = _pkg._postprocess_tables(text, job_id)
 
@@ -512,6 +516,21 @@ def _slm_refine_markdown(text, job_id, report_progress=True):
             _pkg.update_job_metadata(job_id, {'progress': str(50 + int(40 * (i + 1) / len(chunks))), 'stage': 'Refining text with language model'})
 
     return "\n\n".join(refined_chunks)
+
+
+def _repair_flow(text, job_id=None):
+    """Rejoin sentences split by floats and fix doubled list markers. Best-effort."""
+    try:
+        result = repair_flow(text)
+        if result.sentences_rejoined or result.list_markers_fixed:
+            logging.info(
+                f"Flow repair for job {job_id}: sentences_rejoined={result.sentences_rejoined} "
+                f"list_markers_fixed={result.list_markers_fixed}"
+            )
+        return result.text
+    except Exception as e:
+        logging.warning(f"Flow repair failed for job {job_id}: {e}")
+        return text
 
 
 def _postprocess_tables(text, job_id=None):
