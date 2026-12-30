@@ -217,7 +217,7 @@ from tasks.conversion import (
     get_model_dict, model_dict, _record_pdf_page_count, _run_marker,
     _save_marker_output, _save_extracted_image, _cleanup_marker_memory,
     _slm_refine_markdown,
-    _assess_pandoc_quality, _postprocess_tables,
+    _assess_pandoc_quality, _postprocess_tables, _repair_flow,
 )
 from tasks.maintenance import (
     _get_disk_usage_percent, _get_directory_size, _job_retention_decision,

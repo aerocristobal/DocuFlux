@@ -278,6 +278,7 @@ def _ocr_images(pil_images, job_id):
             renderer='tasks.marker_renderer.CaptureRenderer')
         rendered = converter(pdf_buf)
     markdown, _, images = text_from_rendered(rendered)
+    markdown = _pkg._repair_flow(markdown, job_id)
     return markdown, images or {}, (converter, rendered)
 
 

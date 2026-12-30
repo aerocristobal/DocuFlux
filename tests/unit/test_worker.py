@@ -1661,6 +1661,25 @@ class TestSaveMarkerOutput:
         img.save.assert_called_once()
 
 
+    def _save(self, tmp_path, text, **options):
+        rendered = self._mock_rendered(text, {"a.png": MagicMock()})
+        images_dir = tmp_path / "images"
+        images_dir.mkdir()
+        return tasks._save_marker_output(
+            rendered, str(tmp_path / "out.md"), str(images_dir), **options)[0]
+
+    def test_a_split_sentence_is_joined_when_images_are_not_wanted(self, tmp_path):
+        text = self._save(tmp_path, "Drivers go at\n\n![](a.png)\n\nhigher speeds.",
+                          include_images=False)
+        assert "Drivers go at higher speeds." in text
+        assert "![" not in text
+
+    def test_a_part_of_a_batch_is_left_for_the_join_to_repair(self, tmp_path):
+        source = "This is two-\n\n![](a.png)\n\nparty."
+        text = self._save(tmp_path, source, include_images=False, part_of_batches=True)
+        assert text == "This is two-\n\n![](images/a.png)\n\nparty."
+
+
 class TestAssessPandocQuality:
     """Tests for the _assess_pandoc_quality helper."""
 
