@@ -56,7 +56,7 @@ def renderer(monkeypatch):
     settings.settings = SimpleNamespace(OUTPUT_IMAGE_FORMAT='JPEG')
     schema = types.ModuleType('marker.schema')
     schema.BlockTypes = SimpleNamespace(
-        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter', Span='Span')
+        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter', Span='Span', Text='Text')
     polygon = types.ModuleType('marker.schema.polygon')
     polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
     registry = types.ModuleType('marker.schema.registry')
@@ -305,3 +305,49 @@ def test_a_footer_that_was_read_by_ocr_is_judged_by_its_html(renderer, html, ign
     _keep_citations(footer)
     assert footer.html == html
     assert footer.ignore_for_output is ignored
+
+
+def _paragraph(text, kind='Text', html=None):
+    html = f'<p>{text}</p>' if html is None else html
+    return SimpleNamespace(block_type=kind, html=html, ignore_for_output=False,
+                           raw_text=lambda document: text)
+
+
+def _join_pages(*pages):
+    pages = [SimpleNamespace(structure_blocks=lambda document, blocks=blocks: list(blocks))
+             for blocks in pages]
+    sys.modules['tasks.marker_renderer'].FigureRenderer()._join_pages(SimpleNamespace(pages=pages))
+
+
+MARKED = "<p block-type='Text' class='has-continuation'>"
+
+
+@pytest.mark.parametrize('tail, head', [
+    ('we do not try to understand this', 'process. We expect it.'),
+    ('for errors,', 'or for damages.'),
+    ('a smart infor-', 'mation desk.'),
+])
+def test_a_paragraph_the_next_page_carries_on_is_marked(renderer, tail, head):
+    last = _paragraph(tail)
+    _join_pages([last, _paragraph('Reference: 2', 'PageFooter')], [_paragraph(head)])
+    assert last.html == f'{MARKED}{tail}</p>'
+
+
+@pytest.mark.parametrize('last, first', [
+    (_paragraph('It ends here.'), _paragraph('and more')),
+    (_paragraph('a title without a stop'), _paragraph('The next paragraph.')),
+    (_paragraph('choose one of'), _paragraph('a) the first')),
+    (_paragraph('read this', 'SectionHeader'), _paragraph('and more')),
+    (_paragraph('read this'), _paragraph('and more', 'ListGroup')),
+    (_paragraph('read this', html=''), _paragraph('and more')),   # laid out, not OCR'd
+])
+def test_paragraphs_that_stand_apart_are_left(renderer, last, first):
+    html = last.html
+    _join_pages([last], [first])
+    assert last.html == html
+
+
+def test_a_picture_between_the_pages_is_left_to_the_later_repair(renderer):
+    last = _paragraph('read this')
+    _join_pages([last, _paragraph('', 'Picture')], [_paragraph('and more')])
+    assert last.html == '<p>read this</p>'

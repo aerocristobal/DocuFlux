@@ -1,4 +1,4 @@
-"""Repair reading order, list numbering and footnotes in Marker's Markdown.
+"""Repair reading order, list numbering, footnotes and split words in Markdown.
 
 Marker writes blocks in page order, so a figure, table or footnote at the foot
 or head of a page can land in the middle of a sentence. It also writes a
@@ -292,3 +292,34 @@ def repair_flow(markdown):
     text, markers = fix_list_markers(markdown)
     text, joins = rejoin_split_sentences(text)
     return FlowResult(text, sentences_rejoined=joins, list_markers_fixed=markers)
+
+
+# Some fonts draw fi, fl, ff or Th as one glyph, and their text layer reads with a
+# space after it: "profi le", "Th e". Code and link addresses are stepped over.
+_SPLIT_LIGATURE = re.compile(
+    r'(?P<skip>^(?P<fence>```|~~~).*?^(?P=fence)|`[^`\n]*`|\]\([^)\n]*\))'
+    r'|(?<![^\W\d_])(?P<head>Th|[^\W\d_]*(?i:ffi|ffl|ff|fi|fl)) (?P<tail>[a-z]+)(?![^\W\d_])',
+    re.DOTALL | re.MULTILINE)
+# Words of their own that end like a ligature: "off set" is left as two words.
+_ENDS_LIKE_LIGATURE = frozenset(
+    'bluff cliff cuff if off puff scoff sheriff sci sniff staff stiff stuff tariff whiff'.split())
+
+
+def join_split_ligatures(markdown):
+    """Join the words a ligature has split. Returns (markdown, number of joins).
+
+    Two parts are joined only when the whole word also occurs in the text.
+    """
+    known = {word.lower() for word in re.findall(r'[^\W\d_]+', markdown)}
+    joins = 0
+
+    def join(match):
+        nonlocal joins
+        head, tail = match['head'], match['tail']
+        if (match['skip'] or head.lower() in _ENDS_LIKE_LIGATURE
+                or (head + tail).lower() not in known):
+            return match[0]
+        joins += 1
+        return head + tail
+
+    return _SPLIT_LIGATURE.sub(join, markdown), joins

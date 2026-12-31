@@ -9,10 +9,11 @@ import pytest
 from pdf_figures import figure_rects, share_inside
 
 
-def _pdf(path, images, text=(), pages=1, taller=0):
+def _pdf(path, images, text=(), pages=1, taller=0, grey='80', ink=()):
     """A 600x800 PDF, its pages alike. images: (x, y, width, height) from the bottom left."""
     draw = [f'q {w} 0 0 {h} {x} {y} cm /Im Do Q' for x, y, w, h in images]
     draw += [f'BT /F1 12 Tf {x} {y} Td ({words}) Tj ET' for x, y, words in text]
+    draw += [f'{x} {y} {w} {h} re f' for x, y, w, h in ink]
     stream = '\n'.join(draw)
     objects = [
         '<</Type/Catalog/Pages 2 0 R>>',
@@ -22,7 +23,8 @@ def _pdf(path, images, text=(), pages=1, taller=0):
         '/Resources<</Font<</F1 6 0 R>>/XObject<</Im 5 0 R>>>>>>',
         f'<</Length {len(stream)}>>stream\n{stream}\nendstream',
         '<</Type/XObject/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray'
-        '/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>stream\n80>\nendstream',
+        '/BitsPerComponent 8/Filter/ASCIIHexDecode/Length 3>>'
+        f'stream\n{grey}>\nendstream',
         '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>',
     ]
     # A taller page puts the same drawing further from its top.
@@ -229,3 +231,30 @@ def test_a_failed_check_leaves_the_conversion_alone(restore, monkeypatch):
     monkeypatch.setattr(renderer, 'figure_rects', lambda *a: 1 / 0)
 
     assert renderer.FigureRenderer()(SimpleNamespace(pages=[], filepath='x')) == 'rendered'
+
+
+# A scan inside margins so wide that it covers less than half of its page.
+NARROW_SCAN = [(120, 120, 368, 560)]
+
+
+@pytest.mark.parametrize('pages, kept', [(4, False), (2, True)])
+def test_images_placed_alike_on_most_wordless_pages_are_scans(tmp_path, pages, kept):
+    # Too few pages to tell a scan from a figure printed twice.
+    path = _pdf(tmp_path / 'a.pdf', NARROW_SCAN, pages=pages)
+
+    assert bool(figure_rects(path, [0])) is kept
+
+
+def test_a_drawing_on_a_scanned_page_is_reported_without_the_rest(tmp_path):
+    path = _pdf(tmp_path / 'a.pdf', NARROW_SCAN, pages=4, grey='FF',
+                ink=[(200, 400, 150, 100),   # a drawing
+                     (130, 200, 300, 10)])   # a line of type
+
+    assert figure_rects(path, [0]) == {0: [(200, 300, 350, 400)]}
+
+
+def test_parts_of_a_drawing_are_reported_together(tmp_path):
+    path = _pdf(tmp_path / 'a.pdf', NARROW_SCAN, pages=4, grey='FF',
+                ink=[(200, 400, 100, 60), (250, 320, 150, 60)])
+
+    assert figure_rects(path, [0]) == {0: [(200, 340, 400, 480)]}

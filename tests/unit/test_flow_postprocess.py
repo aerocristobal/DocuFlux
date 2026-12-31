@@ -2,8 +2,8 @@
 import pytest
 
 from conversion_check import markdown_words
-from flow_postprocess import (fix_list_markers, link_footnotes, rejoin_split_sentences,
-                              repair_flow)
+from flow_postprocess import (fix_list_markers, join_split_ligatures, link_footnotes,
+                              rejoin_split_sentences, repair_flow)
 
 
 def doc(*blocks):
@@ -230,3 +230,25 @@ def test_a_footnote_after_a_bracketed_year_is_linked():
     result = link_footnotes(doc('Shown (1968)<sup>2</sup> here.', '<sup>2</sup> note'))
 
     assert result.linked == 1
+
+
+@pytest.mark.parametrize('split, whole', [
+    ('Your profi le', 'Your profile'), ('Th e end', 'The end'), ('a signifi cant', 'a significant'),
+    ('| fi ll in |', '| fill in |'), ('**Fi rst**', '**First**'), ('diffi cult', 'difficult'),
+])
+def test_a_word_split_after_a_ligature_is_joined(split, whole):
+    source = doc(split, 'profile the significant fill first difficult')
+
+    assert join_split_ligatures(source) == (doc(whole, 'profile the significant fill first difficult'), 1)
+
+
+@pytest.mark.parametrize('text', [
+    'The sci fi lms.',  # "film" is not in this text
+    'Turn it off set aside. An offset.',
+    'Run `profi le` now. A profile.',
+    '```\nprofi le\n```\n\nA profile.',
+    '[a](images/profi le.png) A profile.',
+    'Profi Le and a profile.',
+])
+def test_words_that_may_be_meant_apart_are_left(text):
+    assert join_split_ligatures(text) == (text, 0)
