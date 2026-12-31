@@ -24,13 +24,27 @@ REPEATED_ON_PAGES = 3
 MAX_WORDS_OVER = 3
 # Images closer than this are strips of one picture.
 JOIN_GAP = 1.5
+# A scan printed inside wide margins covers less of its page than this, but more
+# than _MIN_SCAN_SHARE, and lies where the scans of the other pages do.
+_MIN_SCAN_SHARE = 0.25
+# A drawing on a scanned page is ink without a blank row for this share of the
+# page's height. A line of type is much lower.
+_DRAWING_HEIGHT = 0.05
+# Parts of a drawing closer together than this, as a share of the page's height.
+_DRAWING_GAP = 0.03
+# Ink this much of the scan is the scan itself: a dark page or a cover.
+_WHOLE_SCAN = 0.8
+# Pixels per point, enough to keep the blank rows between lines of type.
+_SCALE = 2
+# Grey levels below this are ink.
+_INK = 160
 
 
 def figure_rects(path, page_indexes):
     """{page index: [(x0, y0, x1, y1)]} in points from the page's top left.
 
-    Rotated pages are skipped, and so are a scanned PDF's pages without text:
-    what is on them is the scan, which may fill only part of a short page.
+    Rotated pages are skipped. On a scanned PDF's pages without text the only
+    image is the scan, so what is reported there is the drawings seen in it.
     """
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
@@ -50,13 +64,14 @@ def figure_rects(path, page_indexes):
     try:
         # Counted over the whole PDF, not only the batch of pages asked for.
         pages_with = Counter()
-        scans = 0
+        wordless = []  # (share covered, box) of the largest image on each such page
         for index in range(len(pdf)):
             page = pdf[index]
             images = list(images_of(page))
             pages_with.update({placed(page, image) for image in images})
-            scans += _is_scan(page, images)
-        scanned = scans > len(pdf) / 2
+            if _wordless(page.get_textpage()):
+                wordless.append(_largest(page, images))
+        scanned = _is_scanned(wordless, len(pdf))
         for index in page_indexes:
             page = pdf[index]
             if page.get_rotation():
@@ -68,6 +83,9 @@ def figure_rects(path, page_indexes):
             largest = MAX_PAGE_SHARE
             if _wordless(text):
                 if scanned:
+                    drawings = _drawings(page, _largest(page, images_of(page))[1])
+                    if drawings:
+                        found[index] = drawings
                     continue
                 largest = MAX_SHARE_WITHOUT_TEXT
             rects = []
@@ -91,13 +109,61 @@ def _wordless(textpage):
     return len(textpage.get_text_range().split()) <= MAX_WORDS_OVER
 
 
-def _is_scan(page, images):
-    """Whether one picture covers most of a page without text."""
+def _largest(page, images):
+    """(share of the page, box to the nearest point) of the largest image."""
     left, bottom, right, top = page.get_bbox()
-    covered = max(((r - l) * (t - b)
-                   for l, b, r, t in _join([image.get_bounds() for image in images])), default=0)
-    return (covered > MAX_SHARE_WITHOUT_TEXT * (right - left) * (top - bottom)
-            and _wordless(page.get_textpage()))
+    boxes = _join([image.get_bounds() for image in images])
+    if not boxes:
+        return 0, None
+    l, b, r, t = max(boxes, key=lambda box: (box[2] - box[0]) * (box[3] - box[1]))
+    share = (r - l) * (t - b) / ((right - left) * (top - bottom))
+    return share, (round(l), round(b), round(r), round(t))
+
+
+def _is_scanned(wordless, page_count):
+    """Whether most pages are a picture without text: a large one, or one placed
+    where those of most other such pages are."""
+    boxes = Counter(box for share, box in wordless if share > _MIN_SCAN_SHARE)
+    usual, count = boxes.most_common(1)[0] if boxes else (None, 0)
+    if count < REPEATED_ON_PAGES or count <= len(wordless) / 2:
+        usual = None
+    scans = sum(share > MAX_SHARE_WITHOUT_TEXT or (usual is not None and box == usual)
+                for share, box in wordless)
+    return scans > page_count / 2
+
+
+def _drawings(page, scan):
+    """The drawings on a scanned page: ink too tall to be a line of type."""
+    if scan is None:
+        return []
+    ink = page.render(scale=_SCALE, grayscale=True).to_numpy() < _INK
+    ink = ink.reshape(ink.shape[0], ink.shape[1])
+    height = ink.shape[0]
+    # Runs of rows that hold ink, as [first, one past last].
+    runs = []
+    for row in ink.any(axis=1).nonzero()[0].tolist():
+        if runs and row == runs[-1][1]:
+            runs[-1][1] = row + 1
+        else:
+            runs.append([row, row + 1])
+    tall = []
+    for first, end in runs:
+        if end - first < _DRAWING_HEIGHT * height:
+            continue
+        if tall and first - tall[-1][1] < _DRAWING_GAP * height:
+            tall[-1][1] = end
+        else:
+            tall.append([first, end])
+    scan_area = (scan[2] - scan[0]) * (scan[3] - scan[1])
+    drawings = []
+    for first, end in tall:
+        columns = ink[first:end].any(axis=0).nonzero()[0]
+        x0, x1 = int(columns[0]) / _SCALE, (int(columns[-1]) + 1) / _SCALE
+        y0, y1 = first / _SCALE, end / _SCALE
+        if x1 - x0 < MIN_WIDTH or (x1 - x0) * (y1 - y0) > _WHOLE_SCAN * scan_area:
+            continue
+        drawings.append((x0, y0, x1, y1))
+    return drawings
 
 
 def _join(rects):

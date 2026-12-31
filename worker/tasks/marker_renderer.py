@@ -43,6 +43,9 @@ _CITATION = re.compile(r'(?:references?|sources?|citations?|authority|notes?)\s*
                        re.IGNORECASE)
 # A page number stands this far to one side of its footer.
 _PAGE_NUMBER_EDGE = 0.15
+# A paragraph that stops mid-sentence, and one that carries a sentence on.
+_STOPS_MID_SENTENCE = re.compile(r'(?:[a-z,;]|[a-z]-)$')
+_CARRIES_ON = re.compile(r'[a-z](?![.)]\s)')
 # Above this share of a figure inside picture blocks, it has been kept already.
 _KEPT_SHARE = 0.5
 _RAISED = re.compile(r'<sup>([0-9A-Za-z]+)</sup>')
@@ -200,7 +203,35 @@ class FigureRenderer(CaptureRenderer):
             self._keep_citations(document)
         except Exception:
             logging.warning("Could not check the page footers for citations", exc_info=True)
+        try:
+            self._join_pages(document)
+        except Exception:
+            logging.warning("Could not join paragraphs across pages", exc_info=True)
         return super().__call__(document)
+
+    def _join_pages(self, document):
+        """Mark an OCR'd paragraph that the next page carries on.
+
+        Marker joins pages by the layout of their lines, which an OCR'd block,
+        holding only HTML, does not have.
+        """
+        # A kept footer or header stands between the two parts, and is stepped over.
+        aside = (BlockTypes.PageHeader, BlockTypes.PageFooter)
+        pages = [[block for block in page.structure_blocks(document)
+                  if block.block_type not in aside and not block.ignore_for_output]
+                 for page in document.pages]
+        for before, after in zip(pages, pages[1:]):
+            if not before or not after:
+                continue
+            last, first = before[-1], after[0]
+            if not all(b.block_type == BlockTypes.Text and b.html for b in (last, first)):
+                continue
+            opening = last.html.rfind('<p>')
+            if (opening >= 0 and last.html.rstrip().endswith('</p>')
+                    and _STOPS_MID_SENTENCE.search(last.raw_text(document).rstrip())
+                    and _CARRIES_ON.match(first.raw_text(document).lstrip())):
+                last.html = (f"{last.html[:opening]}<p block-type='Text' "
+                             f"class='has-continuation'>{last.html[opening + 3:]}")
 
     def _keep_citations(self, document):
         """Put back the page footers that Marker drops but that cite a source."""

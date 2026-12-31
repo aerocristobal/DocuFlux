@@ -18,7 +18,7 @@ from tasks import surya_lifecycle as _surya
 from batch_join import join_parts, relevel_headings, unlink_dangling
 from conversion_check import analyse, correct_table_numbers, read_pages, track
 from docx_tables import repair_table_grids
-from flow_postprocess import link_footnotes, repair_flow
+from flow_postprocess import join_split_ligatures, link_footnotes, repair_flow
 from outline import apply_outline
 from pdf_tables import read_tables, recover_tables
 from pandoc_options import build_pandoc_cmd
@@ -187,6 +187,8 @@ def _finish_from_pdf(job_id, input_path, output_path, text, options):
     check = ''
     if trusted:
         text = _recover_table_text(job_id, input_path, output_path, text)
+        # After the tables, which are rebuilt from the same split text layer.
+        text = _join_split_words(job_id, output_path, text)
         text, check = _check_numbers(job_id, input_path, output_path, text)
     _pkg.update_job_metadata(job_id, {'number_check': check})
     text = _apply_bookmarks(job_id, input_path, output_path, text)
@@ -253,6 +255,20 @@ def _recover_table_text(job_id, input_path, output_path, text):
         return recovered
     except Exception as e:
         logging.warning(f"Could not recover table text for job {job_id}: {e}")
+        return text
+
+
+def _join_split_words(job_id, output_path, text):
+    """Join words the PDF's text layer splits after a ligature. Best-effort."""
+    try:
+        joined, count = join_split_ligatures(text)
+        if count:
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.write(joined)
+            logging.info(f"Joined {count} words of job {job_id} split after a ligature")
+        return joined
+    except Exception as e:
+        logging.warning(f"Could not join split words for job {job_id}: {e}")
         return text
 
 
