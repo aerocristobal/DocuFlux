@@ -56,11 +56,15 @@ def renderer(monkeypatch):
     settings.settings = SimpleNamespace(OUTPUT_IMAGE_FORMAT='JPEG')
     schema = types.ModuleType('marker.schema')
     schema.BlockTypes = SimpleNamespace(
-        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter', Span='Span', Text='Text')
+        Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter', Span='Span', Text='Text',
+        SectionHeader='SectionHeader', Code='Code')
     polygon = types.ModuleType('marker.schema.polygon')
     polygon.PolygonBox = SimpleNamespace(from_bbox=lambda bbox: SimpleNamespace(bbox=bbox))
     registry = types.ModuleType('marker.schema.registry')
     registry.get_block_class = lambda kind: kind
+    code = types.ModuleType('marker.processors.code')
+    code.CodeProcessor = lambda: SimpleNamespace(
+        format_block=lambda document, block: setattr(block, 'formatted', True))
     extraction = types.ModuleType('pdftext.extraction')
     extraction.add_links_and_refs = None
     pdftext = types.ModuleType('pdftext')
@@ -77,6 +81,7 @@ def renderer(monkeypatch):
         monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setitem(sys.modules, 'marker.renderers.markdown', markdown)
     monkeypatch.setitem(sys.modules, 'marker.settings', settings)
+    monkeypatch.setitem(sys.modules, 'marker.processors.code', code)
     monkeypatch.delitem(sys.modules, 'tasks.marker_renderer', raising=False)
     yield importlib.import_module('tasks.marker_renderer').CaptureRenderer()
     sys.modules.pop('tasks.marker_renderer', None)
@@ -351,3 +356,39 @@ def test_a_picture_between_the_pages_is_left_to_the_later_repair(renderer):
     last = _paragraph('read this')
     _join_pages([last, _paragraph('', 'Picture')], [_paragraph('and more')])
     assert last.html == '<p>read this</p>'
+
+
+def _fence_code(spans, kind='Text', html=None):
+    """Run the code step over one block, and return what stands in its place."""
+    spans = [SimpleNamespace(text=text, font=font) for text, font in spans]
+    listing = SimpleNamespace(block_type=kind, html=html, polygon=None, page_id=0, structure=[],
+                              text_extraction_method='pdftext',
+                              contained_blocks=lambda document, kinds: spans)
+    blocks = [listing]
+    page = SimpleNamespace(structure_blocks=lambda document: blocks,
+                           replace_block=lambda old, new: blocks.__setitem__(blocks.index(old), new))
+    registry_class = lambda kind: lambda **fields: SimpleNamespace(block_type=kind, **fields)
+    module = sys.modules['tasks.marker_renderer']
+    original, module.get_block_class = module.get_block_class, registry_class
+    try:
+        module.FigureRenderer()._fence_code(SimpleNamespace(pages=[page]))
+    finally:
+        module.get_block_class = original
+    return blocks[0]
+
+
+@pytest.mark.parametrize('kind', ['Text', 'SectionHeader'])
+def test_a_monospace_block_becomes_code(renderer, kind):
+    block_ = _fence_code([('# a comment', 'ABCDEF+UbuntuMono-Regular')], kind)
+
+    assert block_.block_type == 'Code' and block_.formatted
+
+
+@pytest.mark.parametrize('spans, html', [
+    ([('Here we use ', 'ScalaPro-Regular'), ('Leak(0.25)', 'UbuntuMono-Regular')], None),
+    ([('A heading', 'MonotypeCorsiva')], None),
+    ([('', 'UbuntuMono-Regular')], None),
+    ([('read by OCR', 'UbuntuMono-Regular')], '<p>read by OCR</p>'),
+])
+def test_other_blocks_stay_as_they_are(renderer, spans, html):
+    assert _fence_code(spans, html=html).block_type == 'Text'

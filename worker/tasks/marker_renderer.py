@@ -9,6 +9,7 @@ from urllib.parse import unquote
 
 from pdf_figures import figure_rects, share_inside
 
+from marker.processors.code import CodeProcessor
 from marker.renderers.markdown import MarkdownRenderer
 from marker.schema import BlockTypes
 from marker.schema.polygon import PolygonBox
@@ -46,6 +47,9 @@ _PAGE_NUMBER_EDGE = 0.15
 # A paragraph that stops mid-sentence, and one that carries a sentence on.
 _STOPS_MID_SENTENCE = re.compile(r'(?:[a-z,;]|[a-z]-)$')
 _CARRIES_ON = re.compile(r'[a-z](?![.)]\s)')
+# A block almost all in a monospace font is a listing. Prose that names code is not.
+_MONOSPACE = re.compile(r'mono(?!type)|courier|consol', re.IGNORECASE)
+_CODE_SHARE = 0.9
 # Above this share of a figure inside picture blocks, it has been kept already.
 _KEPT_SHARE = 0.5
 _RAISED = re.compile(r'<sup>([0-9A-Za-z]+)</sup>')
@@ -185,6 +189,8 @@ class CaptureRenderer(MarkdownRenderer):
 class FigureRenderer(CaptureRenderer):
     """Adds back a PDF's pictures that no picture block holds, and citing footers.
 
+    Listings set in a monospace font become code blocks.
+
     What Marker made of a pictured region, such as a table, stays after the
     picture. Web addresses are also freed of superscript tags.
     """
@@ -195,6 +201,11 @@ class FigureRenderer(CaptureRenderer):
         return (_plain_addresses(html) if level == 0 else html), images
 
     def __call__(self, document):
+        # First: a listing is not a paragraph for a later step to join.
+        try:
+            self._fence_code(document)
+        except Exception:
+            logging.warning("Could not check the PDF's text for code", exc_info=True)
         try:
             self._restore_figures(document)
         except Exception:
@@ -208,6 +219,25 @@ class FigureRenderer(CaptureRenderer):
         except Exception:
             logging.warning("Could not join paragraphs across pages", exc_info=True)
         return super().__call__(document)
+
+    def _fence_code(self, document):
+        """Make code blocks of the listings Marker read as text or headings."""
+        kinds = (BlockTypes.Text, BlockTypes.SectionHeader)
+        for page in document.pages:
+            for block in list(page.structure_blocks(document)):
+                # OCR'd text has no fonts to judge by.
+                if block.block_type not in kinds or block.html:
+                    continue
+                spans = [(len(span.text.strip()), span.font)
+                         for span in block.contained_blocks(document, (BlockTypes.Span,))]
+                mono = sum(length for length, font in spans if _MONOSPACE.search(font))
+                if not mono or mono < _CODE_SHARE * sum(length for length, _ in spans):
+                    continue
+                code = get_block_class(BlockTypes.Code)(
+                    polygon=block.polygon, page_id=block.page_id, structure=block.structure,
+                    text_extraction_method=block.text_extraction_method)
+                page.replace_block(block, code)
+                CodeProcessor().format_block(document, code)
 
     def _join_pages(self, document):
         """Mark an OCR'd paragraph that the next page carries on.

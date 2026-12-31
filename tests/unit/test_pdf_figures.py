@@ -166,6 +166,7 @@ def restore(monkeypatch):
         'marker.renderers.markdown': {'MarkdownRenderer': type('MarkdownRenderer', (), {
             'image_blocks': ('Picture',), '__call__': lambda self, document: 'rendered'})},
         'marker.settings': {'settings': None},
+        'marker.processors.code': {'CodeProcessor': None},
         'marker.schema': {'BlockTypes': SimpleNamespace(
             Picture='Picture', PageHeader='PageHeader', PageFooter='PageFooter')},
         'marker.schema.polygon': {'PolygonBox': SimpleNamespace(

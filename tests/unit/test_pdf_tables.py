@@ -123,3 +123,18 @@ def test_footnotes_are_linked_after_the_pdf_checks(tmp_path, monkeypatch):
 
     assert seen == [source]
     assert text == out.read_text() == 'It rose.[^fn1]\n\n[^fn1]: Source.'
+
+
+def test_a_box_reaching_past_the_page_is_still_read():
+    from pdf_tables import _cell
+
+    class Page:
+        def crop(self, box, strict=True):
+            if strict:
+                raise ValueError('not fully within parent page bounding box')
+            return self
+
+        def extract_text_lines(self):
+            return [{'text': 'Sales', 'top': 0, 'bottom': 10}]
+
+    assert _cell(Page(), (390, -56, 563, 195)) == 'Sales'
