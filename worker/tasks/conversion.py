@@ -398,6 +398,8 @@ def _run_marker(input_path, options):
     # pdftext would otherwise start a process pool for 20 pages or more, which
     # Celery's prefork children, being daemonic, are not allowed to do.
     config['pdftext_workers'] = 1
+    # Marker leaves this off, and saves a blank page as a white picture.
+    config['filter_blank_pages'] = True
     if _pkg.app_settings.marker_mode:
         config['mode'] = _pkg.app_settings.marker_mode
     converter = PdfConverter(artifact_dict=artifacts, config=config,

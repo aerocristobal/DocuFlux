@@ -33,7 +33,8 @@ def _cell(page, box):
     if box is None:
         return ''
     blocks, last = [], None  # [is bullet, text]
-    for line in page.crop(box).extract_text_lines():
+    # Not strict: a ruled box may reach past the edge of its page.
+    for line in page.crop(box, strict=False).extract_text_lines():
         text = line['text'].strip()
         gap = last is not None and line['top'] - last['bottom'] > 0.6 * (last['bottom'] - last['top'])
         if text.startswith('•'):
@@ -60,7 +61,7 @@ def _text_lines(page, top, bottom):
     """Lines of text in a horizontal band of the page, ignoring bare page numbers."""
     if bottom - top < 1:
         return 0
-    lines = page.crop((0, top, page.width, bottom)).extract_text_lines()
+    lines = page.crop((0, top, page.width, bottom), strict=False).extract_text_lines()
     return sum(not line['text'].strip().isdigit() for line in lines)
 
 
